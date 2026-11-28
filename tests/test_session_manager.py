@@ -18,6 +18,7 @@ import pytest
 from acuity.core.calibration import CalibrationResult
 from acuity.core.cv_pipeline import EventData
 from acuity.core.session_manager import SessionManager, SessionState
+from acuity.system import power
 from acuity.utils.constants import (
     EVENT_DISTRACTION_POSE,
     EVENT_FATIGUE,
@@ -123,8 +124,31 @@ def mock_config():
         yield cfg
 
 
+class FakePower(power.PowerAdapter):
+    """Records each call so a test can check the order of inhibits and
+    releases, and keeps the real OS call out of the test run."""
+
+    def __init__(self) -> None:
+        super().__init__(available=True, reason="fake")
+        self.calls: list[str] = []
+
+    def inhibit_sleep(self) -> None:
+        self.calls.append("inhibit")
+
+    def release(self) -> None:
+        self.calls.append("release")
+
+
 @pytest.fixture()
-def mgr(qtbot, mock_pipeline, mock_db, mock_config):
+def fake_power(monkeypatch):
+    """Replace the power adapter the SessionManager builds."""
+    fake = FakePower()
+    monkeypatch.setattr(power, "create_power", lambda: fake)
+    return fake
+
+
+@pytest.fixture()
+def mgr(qtbot, mock_pipeline, mock_db, mock_config, fake_power):
     """Create a SessionManager with all dependencies mocked."""
     sm = SessionManager()
     yield sm
@@ -746,6 +770,114 @@ class TestPipelineLifecycle:
         mgr._on_calibration_complete(_FAKE_CAL)
         mgr._on_face_lost()
         instance.stop.assert_called()
+
+
+class TestSleepInhibit:
+    """The computer must not sleep or blank the screen while the user is
+    focusing (the camera would stop and the block would be lost), and
+    must get its normal power behaviour back whenever focus stops."""
+
+    def test_entering_focus_inhibits_sleep(self, mgr, fake_power):
+        """Calibration takes 10 s, too short to matter; the inhibit
+        starts with the focus block itself."""
+        mgr.start_session()
+        assert fake_power.calls == []
+
+        mgr._on_calibration_complete(_FAKE_CAL)
+
+        assert fake_power.calls == ["inhibit"]
+
+    def test_rest_releases(self, mgr, fake_power):
+        """A rest is time away from the screen; the computer may sleep."""
+        mgr.start_session()
+        mgr._on_calibration_complete(_FAKE_CAL)
+
+        mgr.request_rest()
+
+        assert fake_power.calls == ["inhibit", "release"]
+
+    def test_away_releases_and_return_inhibits_once(self, mgr, fake_power):
+        """Nobody is at the desk while away, so the computer may sleep.
+        Coming back re-calibrates and resumes the same block: one new
+        inhibit, never two stacked on top of each other."""
+        mgr.start_session()
+        mgr._on_calibration_complete(_FAKE_CAL)
+
+        mgr._on_face_lost()
+        assert fake_power.calls == ["inhibit", "release"]
+
+        mgr.continue_from_away()
+        assert fake_power.calls == ["inhibit", "release"]  # still calibrating
+        mgr._on_calibration_complete(_FAKE_CAL)
+
+        assert fake_power.calls == ["inhibit", "release", "inhibit"]
+
+    def test_short_pause_keeps_the_inhibit(self, mgr, fake_power):
+        """A short pause keeps the camera and resumes in place, so the
+        inhibit stays held and resuming adds no second one."""
+        mgr.start_session()
+        mgr._on_calibration_complete(_FAKE_CAL)
+
+        mgr.pause()
+        mgr.resume()
+
+        assert fake_power.calls == ["inhibit"]
+
+    def test_long_pause_releases_and_resume_inhibits_once(self, mgr, fake_power):
+        """A pause long enough to release the camera is a break like
+        away: the computer may sleep until the user resumes."""
+        mgr.start_session()
+        mgr._on_calibration_complete(_FAKE_CAL)
+        mgr.pause()
+
+        mgr._on_pause_release()
+        assert fake_power.calls == ["inhibit", "release"]
+
+        mgr.resume()
+        mgr._on_calibration_complete(_FAKE_CAL)
+
+        assert fake_power.calls == ["inhibit", "release", "inhibit"]
+
+    @pytest.mark.parametrize("paused", [False, True])
+    def test_ending_the_session_releases(self, mgr, fake_power, paused):
+        """Once the session is over nothing should keep the computer
+        awake, whether it ended mid-focus or during a short pause."""
+        mgr.start_session()
+        mgr._on_calibration_complete(_FAKE_CAL)
+        if paused:
+            mgr.pause()
+
+        mgr.end_session()
+
+        assert fake_power.calls == ["inhibit", "release"]
+
+    @pytest.mark.parametrize("released_by", ["away", "rest", "long_pause"])
+    def test_ending_after_a_release_does_not_release_twice(self, mgr, fake_power, released_by):
+        """Away, rest and a long pause already released; ending the
+        session from there has nothing left to undo."""
+        mgr.start_session()
+        mgr._on_calibration_complete(_FAKE_CAL)
+        if released_by == "away":
+            mgr._on_face_lost()
+        elif released_by == "rest":
+            mgr.request_rest()
+        else:
+            mgr.pause()
+            mgr._on_pause_release()
+
+        mgr.end_session()
+
+        assert fake_power.calls == ["inhibit", "release"]
+
+    def test_app_quit_releases(self, qapp, mgr, fake_power):
+        """Tray > Quit leaves the event loop without ending the session,
+        so the quit itself must hand sleep back to the OS."""
+        mgr.start_session()
+        mgr._on_calibration_complete(_FAKE_CAL)
+
+        qapp.aboutToQuit.emit()
+
+        assert fake_power.calls == ["inhibit", "release"]
 
 
 # ═══════════════════════════════════════════════════════════════

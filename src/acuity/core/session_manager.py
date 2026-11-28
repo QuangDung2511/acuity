@@ -10,6 +10,8 @@
 #   • Creates / ends Session, FocusBlock, Rest, Event DB rows
 #   • Starts / stops the CVPipelineThread per focus block
 #   • Releases camera on REST / AWAY
+#   • Keeps the computer awake during FOCUS (and a short pause) through
+#     the power adapter; releases on rest, away, long pause, end and quit
 #   • Determines rest type (Short / Long / Fluid) based on
 #     block count, cycle length, and session mode
 #   • Handles skip-rest (records actual elapsed time)
@@ -28,11 +30,12 @@ import time
 from datetime import datetime
 from enum import Enum, auto
 
-from PySide6.QtCore import QObject, QTimer, Signal
+from PySide6.QtCore import QCoreApplication, QObject, QTimer, Signal
 
 from acuity.core.calibration import CalibrationResult
 from acuity.core.cv_pipeline import CVPipelineThread, EventData
 from acuity.db import queries
+from acuity.system import power
 from acuity.utils.config import ConfigManager
 from acuity.utils.constants import (
     EVENT_AWAY,
@@ -166,6 +169,16 @@ class SessionManager(QObject):
         # ── CV pipeline ─────────────────────────────────────────
         self._pipeline: CVPipelineThread | None = None
 
+        # ── Sleep inhibit ───────────────────────────────────────
+        # Held only while in FOCUS (and through a short pause); see
+        # _inhibit_sleep / _release_sleep.
+        self._power = power.create_power()
+        self._sleep_inhibited: bool = False
+        # Tray > Quit leaves the event loop without ending the session.
+        app = QCoreApplication.instance()
+        if app is not None:
+            app.aboutToQuit.connect(self._release_sleep)
+
         # ── GUI timers (1 Hz ticks) ─────────────────────────────
         self._focus_timer = QTimer(self)
         self._focus_timer.setInterval(1000)
@@ -261,6 +274,7 @@ class SessionManager(QObject):
 
         self._stop_pipeline()
         self._stop_all_timers()
+        self._release_sleep()
         # Ending mid-recalibration (from AWAY or from a long pause) would
         # otherwise leave the flag set for the next session's first
         # calibration, which would then resume a block that never started.
@@ -348,6 +362,7 @@ class SessionManager(QObject):
         if self._state != SessionState.PAUSED:
             return
         self._stop_pipeline()
+        self._release_sleep()
         self._pause_needs_recal = True
         log.info(
             "Pause exceeded %.0fs — camera released, block #%d will re-calibrate on resume.",
@@ -512,6 +527,7 @@ class SessionManager(QObject):
         self._focus_start_mono = time.monotonic()
         self._focus_active_s = 0.0
         self._focus_timer.start()
+        self._inhibit_sleep()
         self._set_state(SessionState.FOCUS)
         log.info("Focus block #%d started (block_id=%d).", self._block_number, self._block_id)
 
@@ -526,6 +542,7 @@ class SessionManager(QObject):
         self._focus_start_mono = time.monotonic()
         # _focus_active_s intentionally NOT reset — retains pre-away value.
         self._focus_timer.start()
+        self._inhibit_sleep()
         self._set_state(SessionState.FOCUS)
         log.info(
             "Focus block #%d resumed after away (accumulated=%.0fs, block_id=%d).",
@@ -553,6 +570,7 @@ class SessionManager(QObject):
         """Transition from FOCUS → REST: end block, release camera, start rest."""
         self._end_current_block()
         self._stop_pipeline()
+        self._release_sleep()
 
         # Determine rest type and planned duration.
         rest_type, planned_s = self._compute_rest_params()
@@ -603,6 +621,7 @@ class SessionManager(QObject):
         self._focus_active_s += time.monotonic() - self._focus_start_mono
         self._focus_timer.stop()
         self._stop_pipeline()
+        self._release_sleep()
 
         self._away_start_mono = time.monotonic()
         self._away_timer.start()
@@ -697,6 +716,25 @@ class SessionManager(QObject):
 
         planned = self._cfg.get_float("structured_rest_min") * 60.0
         return REST_TYPE_SHORT, planned
+
+    # ── Sleep inhibit ───────────────────────────────────────────
+
+    def _inhibit_sleep(self) -> None:
+        """Keep the computer awake for this focus block.
+
+        Called on entering FOCUS (new block, or the same block after
+        re-calibration).  A short pause never releases, so its resume
+        does not come here.  The flag keeps it to one inhibit per hold.
+        """
+        if not self._sleep_inhibited:
+            self._power.inhibit_sleep()
+            self._sleep_inhibited = True
+
+    def _release_sleep(self) -> None:
+        """Give the OS its normal sleep rules back (no-op if not held)."""
+        if self._sleep_inhibited:
+            self._power.release()
+            self._sleep_inhibited = False
 
     # ── Pipeline lifecycle ──────────────────────────────────────
 

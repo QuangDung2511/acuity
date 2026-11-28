@@ -2,7 +2,8 @@
 # ─────────────────────────────────────────────────────────────────
 # Implements every user-configurable setting: camera device, per-category
 # alert behaviour and audio, detection thresholds, desk writing mode, theme
-# and the debug overlay.
+# and the debug overlay.  Also shows whether the camera and power adapters
+# work on this OS, and why not.
 #
 # Public API:
 #   SettingsTab(parent=None) → QWidget
@@ -48,6 +49,7 @@ from PySide6.QtWidgets import (
 
 from acuity.core.camera import CameraManager
 from acuity.system import camera as camera_adapter
+from acuity.system import power as power_adapter
 from acuity.ui.styles.theme import apply_theme
 from acuity.utils.config import ConfigManager
 from acuity.utils.constants import (
@@ -107,6 +109,20 @@ class _NoScrollSpinBox(QSpinBox):
         event.ignore()
 
 
+def _adapter_status_label(adapter, object_name: str) -> QLabel:
+    """A line saying whether a platform adapter works here, and why.
+
+    *adapter* is any ``acuity.system`` adapter: it has ``available`` and
+    ``reason``.
+    """
+    status = "Available" if adapter.available else "Unavailable"
+    label = QLabel(f"{status}: {adapter.reason}")
+    label.setObjectName(object_name)
+    label.setProperty("secondary", True)
+    label.setWordWrap(True)
+    return label
+
+
 class SettingsTab(QWidget):
     """Settings tab — Tab 2 of the main window.
 
@@ -164,6 +180,7 @@ class SettingsTab(QWidget):
         root.addWidget(self._build_threshold_group())
         root.addWidget(self._build_audio_group())
         root.addWidget(self._build_camera_group())
+        root.addWidget(self._build_power_group())
         root.addWidget(self._build_insights_group())
         root.addWidget(self._build_appearance_group())
         root.addWidget(self._build_developer_group())
@@ -537,16 +554,21 @@ class SettingsTab(QWidget):
 
         self._camera_combo.currentIndexChanged.connect(self._on_camera_changed)
 
-        adapter = camera_adapter.create_camera()
-        status = "Available" if adapter.available else "Unavailable"
-        status_lbl = QLabel(f"{status}: {adapter.reason}")
-        status_lbl.setObjectName("settingsCameraStatus")
-        status_lbl.setProperty("secondary", True)
-        status_lbl.setWordWrap(True)
-        outer.addWidget(status_lbl)
+        outer.addWidget(
+            _adapter_status_label(camera_adapter.create_camera(), "settingsCameraStatus")
+        )
 
         # Populate immediately.
         self._populate_camera_list()
+
+        return group
+
+    def _build_power_group(self) -> QGroupBox:
+        """Power group: whether the computer is kept awake during focus."""
+        group = QGroupBox("Power")
+        layout = QVBoxLayout(group)
+
+        layout.addWidget(_adapter_status_label(power_adapter.create_power(), "settingsPowerStatus"))
 
         return group
 
