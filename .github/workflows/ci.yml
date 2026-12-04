@@ -3,6 +3,12 @@ name: CI
 on:
   push:
   pull_request:
+  # Weekly run on main against the newest releases (no constraints.txt), so a
+  # breaking upstream release shows up here before a pin update meets it.
+  # workflow_dispatch runs the same check by hand, before regenerating the pins.
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
 
 jobs:
   test:
@@ -31,7 +37,15 @@ jobs:
       # Exact versions from constraints.txt, so CI runs what the dev venv runs
       # and an upstream release cannot turn a PR red.
       - name: Install
+        if: github.event_name != 'schedule' && github.event_name != 'workflow_dispatch'
         run: python -m pip install -e ".[dev]" -c constraints.txt
+
+      # The freeze is the record of what moved: diff it against constraints.txt.
+      - name: Install newest releases
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        run: |
+          python -m pip install -e ".[dev]"
+          python -m pip freeze --exclude-editable
 
       # constraints.txt must match pyproject.toml: a dependency added without
       # recompiling would install unpinned.  Linux only: Windows checkouts
