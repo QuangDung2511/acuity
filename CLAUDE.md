@@ -7,6 +7,7 @@ Acuity: a desktop app (PySide6) that watches the user through the webcam during 
 ```
 .venv\Scripts\python.exe -m pip install -e ".[dev]" -c constraints.txt   # once; pins in pyproject.toml comment
 pre-commit install                                     # once, venv active
+.venv\Scripts\acuity.exe                               # launch the app
 python -m pytest -q                                    # tests
 ruff check && ruff format --check && lint-imports      # lint and layering
 python tools/check_private_data.py                     # private-data guard
