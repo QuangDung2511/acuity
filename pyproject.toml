@@ -16,6 +16,12 @@ license-files = ["LICENSE"]
 requires-python = ">=3.13"
 # Floors are the versions the evaluated build ran on (Python 3.13,
 # Windows 11). PySide6 replaces PyQt6 from the original build.
+# Exact versions live in constraints.txt, which CI and the dev venv install
+# with `-c constraints.txt`. After changing any dependency here, or to move
+# the pins forward, regenerate it (add --upgrade to move them):
+#   uv pip compile --universal --python-version 3.13 pyproject.toml --extra dev -o constraints.txt
+# mediapipe, numpy and opencv feed the fatigue path: re-run the replay gate
+# when their pins change.
 dependencies = [
     "PySide6>=6.8",
     "mediapipe>=0.10.35",
@@ -34,6 +40,7 @@ dev = [
     "ruff>=0.17",
     "import-linter>=2.16",
     "pre-commit>=4.7",
+    "uv>=0.9",  # regenerates constraints.txt; CI checks it is current
 ]
 
 [tool.setuptools.packages.find]

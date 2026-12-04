@@ -1,5 +1,5 @@
-# Local hooks run the tools installed in the venv by `pip install -e .[dev]`
-# (pyproject.toml sets minimum versions, so CI may run newer ones).
+# Local hooks run the tools installed in the venv by
+# `pip install -e .[dev] -c constraints.txt` (the same pinned versions CI runs).
 # Commit with the project venv active, or the hooks cannot find the tools.
 #
 # Install once:  pre-commit install
