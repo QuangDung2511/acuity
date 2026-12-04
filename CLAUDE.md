@@ -5,7 +5,7 @@ Acuity: a desktop app (PySide6) that watches the user through the webcam during 
 ## Commands
 
 ```
-.venv\Scripts\python.exe -m pip install -e ".[dev]"   # once
+.venv\Scripts\python.exe -m pip install -e ".[dev]" -c constraints.txt   # once; pins in pyproject.toml comment
 pre-commit install                                     # once, venv active
 python -m pytest -q                                    # tests
 ruff check && ruff format --check && lint-imports      # lint and layering
@@ -28,7 +28,7 @@ CI (`.github/workflows/ci.yml`) runs the same checks on Windows, macOS and Ubunt
 `fatigue_engine.py` must stay **behaviour-identical** to the evaluated build. The replay gate checks it: replay the private debug-CSV corpus through the engine and require byte-identical JSON against the stored baseline. The corpus is private, so the gate runs only on the maintainer's machine; instructions and the baseline live in the gitignored `.scratch/open-source-port/replay-gate/README.md`.
 
 - Comment edits to `fatigue_engine.py` are fine; logic edits are not.
-- Re-run the replay gate after any change that touches the fatigue path (the engine, its constants, calibration, face mesh, or the replay tool), and report the result.
+- Re-run the replay gate after any change that touches the fatigue path (the engine, its constants, calibration, face mesh, the replay tool, or the mediapipe/numpy/opencv pins in `constraints.txt`), and report the result.
 
 ## Standards
 
