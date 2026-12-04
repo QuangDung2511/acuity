@@ -11,7 +11,17 @@
 5. **Merge.** Once all three OS jobs are green, use **Rebase and merge**, then delete the branch. Rebase keeps each commit (rule 14 relies on separate import and cuts commits for review). Done when the commits are on `main` and the branch is gone.
 6. **Close the ticket.** Set its `Status:` line in `.scratch/` and record any follow-ups there. Done when the ticket file reflects the merge.
 
-A red CI run means the ticket is still open. Fix it with new commits on the same branch.
+A red CI run means the ticket is still open. When the ticket's own change caused it, fix it with new commits on the same branch.
+
+## When the fix has to come from main
+
+Sometimes CI is red for a reason outside the ticket: a runner or upstream change that would break `main` too. Check `main`'s latest run (the weekly newest-releases run included) to tell which.
+
+1. **Fix on its own branch.** Branch from `main`, fix, open that PR, merge it. The ticket PR stays open meanwhile.
+2. **Rebase the ticket branch.** `git fetch`, then `git rebase origin/main` on the ticket branch. Done when `git diff --stat <old-sha> HEAD` lists only the files `main` changed.
+3. **Force-push with a lease.** `git push --force-with-lease=<branch>:<old-sha> origin <branch>`. Auto mode blocks force-pushes, so give the user this command with the branch and SHA filled in, and they run it. Done when the PR shows the rebased commit and CI re-runs.
+
+GitHub shows no **Update branch** button on this repo, because branch protection does not require branches to be up to date. Re-running the failed jobs re-tests the old commits, which lack the fix.
 
 ## Public text
 
