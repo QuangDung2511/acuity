@@ -6,6 +6,7 @@
 #
 # Window behaviour:
 #   Close (X)  → hide from taskbar; app stays alive in tray.
+#                With no tray (tray.tray_supported() false) → quit.
 #   Minimize(-) → minimize to OS taskbar (default Qt behaviour).
 #   Tray Quit  → QApplication.quit() (handled by AcuityTrayIcon).
 #
@@ -35,12 +36,13 @@ import time
 
 from PySide6.QtCore import QTimer
 from PySide6.QtGui import QCloseEvent, QKeySequence, QShortcut
-from PySide6.QtWidgets import QDialog, QMainWindow, QTabWidget
+from PySide6.QtWidgets import QApplication, QDialog, QMainWindow, QTabWidget
 
 from acuity.core.alert_manager import AlertManager
 from acuity.core.cv_pipeline import EventData
 from acuity.core.session_manager import SessionManager, SessionState
 from acuity.db import queries
+from acuity.system import tray
 from acuity.ui.system_tray import AcuityTrayIcon
 from acuity.ui.tabs.focus_tab import FocusTab
 from acuity.ui.tabs.insights_tab import InsightsTab
@@ -76,7 +78,8 @@ class MainWindow(QMainWindow):
 
     Window management:
       • Closing (X) hides the window to the system tray rather than
-        terminating the application.
+        terminating the application.  On a desktop with no tray it
+        quits instead.
       • Minimising (-) falls through to standard OS taskbar behaviour
         — no override needed; Qt does this by default.
       • The tray icon's Show action calls show_from_tray() to restore
@@ -88,6 +91,11 @@ class MainWindow(QMainWindow):
 
         self._setup_window()
         self._setup_tabs()
+
+        # Asked once: decides whether close (X) hides or quits.
+        self._tray_supported = tray.tray_supported()
+        if not self._tray_supported:
+            log.warning("No system tray on this desktop: closing the window quits Acuity.")
 
         # Tray is created after the window so it can hold a valid
         # reference to self (parent window for Qt ownership tree).
@@ -593,10 +601,18 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event: QCloseEvent) -> None:  # type: ignore[override]
         """Intercept the close button (X).
 
-        Closing must hide the window to the
-        system tray, NOT quit the application.  The app continues
-        running; the user quits via Tray → Quit.
+        With a system tray, closing hides the window to the tray and
+        does NOT quit the application: the app keeps running and the
+        user quits via Tray → Quit.  With no tray there is nothing to
+        bring a hidden window back (see tray.py), so closing quits
+        through the same QApplication.quit() path as Tray → Quit.
         """
+        if not self._tray_supported:
+            event.accept()
+            log.info("Window closed with no system tray — quitting.")
+            QApplication.quit()
+            return
+
         event.ignore()  # prevent actual window destruction
         self.hide()  # remove from taskbar and screen
 
