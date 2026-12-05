@@ -30,11 +30,11 @@
 # (acuity.system.camera.open_source), so a test can substitute a
 # synthetic or recorded source without touching this file.
 #
-# Port notes (ticket 03): the phone detector, posture engine and their
+# Port notes: the phone detector, posture engine and their
 # per-frame calls are gone.  The pose landmarker stays for presence and
 # the calibration skeleton.  The distraction engine no longer receives a
-# torso pitch (PoseResult lost it in ticket 01), so head pitch is
-# compared with its baseline directly; ticket 11 reworks head pose.
+# torso pitch (PoseResult no longer carries one), so head pitch is
+# compared with its baseline directly until the head-pose rework.
 # ─────────────────────────────────────────────────────────────────
 from __future__ import annotations
 

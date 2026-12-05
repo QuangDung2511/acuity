@@ -8,6 +8,7 @@ The judgement rules a reviewer checks a diff against. Anything a tool enforces i
 | `lint-imports` | layering `ui → core → (db, utils, system)`; `system` never imports `core` or `ui` |
 | `tools/check_private_data.py` | no private data in git (the script defines what counts) |
 | `tools/check_headers.py` | module header shape: purpose line, box rule, `# Thread:` line (rule 4) |
+| `tools/check_plan_refs.py` | no port-plan tickets or phases and no predecessor requirement tags in code, tools or tests (rule 2) |
 | `tests/conftest.py` | tests write no runtime data into the repo |
 
 If a rule below can be made mechanical, make it a check and delete it from here.
@@ -15,7 +16,7 @@ If a rule below can be made mechanical, make it a check and delete it from here.
 ## Evidence
 
 1. **Every threshold constant carries an evidence comment.** Either the measurement it rests on (distribution, sample size, why it moved), or the literal phrase *unmeasured default, tune from labels*. Changing a threshold means updating its evidence, not just the number.
-2. **Evidence from the private corpus is summarised, never referenced.** Write "median 0.21 over 35 sessions (private corpus, n=1)", not an event ID, session filename or date. Requirement tags from the predecessor's spec (`FR-xx`, `NFR-xx`, `§n`) point at documents this repo does not have; write the plain-language intent instead. Long tuning histories go in `docs/decisions/`, and the comment on the constant keeps a short summary plus a pointer to the ADR. Exception: comments carried over verbatim by a port *import* commit (rule 14) are scrubbed in the following cuts commit; flag only references a diff *adds*.
+2. **Evidence from the private corpus is summarised, never referenced.** Write "median 0.21 over 35 sessions (private corpus, n=1)", not an event ID, session filename or date. Requirement tags from the predecessor's spec (`FR-xx`, `NFR-xx`, `§n`) and port-plan phases and ticket numbers point at documents this repo does not have; write the plain-language intent instead. `tools/check_plan_refs.py` catches the tags; the reviewer checks that evidence is summarised and ADR pointers are right. Long tuning histories go in `docs/decisions/`, and the comment on the constant keeps a short summary plus a pointer to the ADR. Exception: comments carried over verbatim by a port *import* commit (rule 14) are scrubbed in the following cuts commit; flag only references a diff *adds*.
 
 ## Time
 

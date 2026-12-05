@@ -12,6 +12,7 @@ python -m pytest -q                                    # tests
 ruff check && ruff format --check && lint-imports      # lint and layering
 python tools/check_private_data.py                     # private-data guard
 python tools/check_headers.py                          # module headers
+python tools/check_plan_refs.py                        # no plan tickets/phases or predecessor spec tags
 ```
 
 CI (`.github/workflows/ci.yml`) runs the same checks on Windows, macOS and Ubuntu. Run Qt tests headless with `QT_QPA_PLATFORM=offscreen`. Integration tests that need the private video fixture (`tests/fixtures/private/`) skip themselves when it is absent.
