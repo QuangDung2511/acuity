@@ -15,10 +15,10 @@
 # (whatever is left).  Short gaps keep the user's memory of each alert
 # fresh without interrupting focus.  The labels are the user's ground
 # truth: they say whether each alert the live engine raised was real.
-# Nothing opens the dialog yet; ticket 04 shows it behind the
-# review_events setting.  Labelling is optional
-# per row.  An honest "don't remember" is better left blank than
-# guessed, so unmarked rows stay NULL and Skip saves nothing.
+# MainWindow opens it when the review_events setting is on.
+# Labelling is optional per row.  An honest "don't remember" is better
+# left blank than guessed, so unmarked rows stay NULL and Skip saves
+# nothing.
 #
 # Thread: GUI.
 # ─────────────────────────────────────────────────────────────────

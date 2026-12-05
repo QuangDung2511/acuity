@@ -437,7 +437,7 @@ DB_FILENAME = "acuity.db"
 # Event type identifiers (Table Events → event_type column)
 EVENT_DISTRACTION_POSE = "Distraction_Pose"
 # Foreground window off the user's focus rules.  Fired by the window
-# engine (ticket 12); alerts and Insights already handle it.
+# engine (not built yet); alerts and Insights already handle it.
 EVENT_DISTRACTION_WINDOW = "Distraction_Window"
 EVENT_FATIGUE = "Fatigue"  # alert tier + contextual microsleep + sleep
 EVENT_FATIGUE_WARNING = "Fatigue_Warning"  # warning tier (no rest trigger)

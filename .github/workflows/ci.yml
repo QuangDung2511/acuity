@@ -65,6 +65,9 @@ jobs:
       - name: Module headers
         run: python tools/check_headers.py
 
+      - name: Plan references
+        run: python tools/check_plan_refs.py
+
       - name: Ruff lint
         run: ruff check
 

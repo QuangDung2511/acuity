@@ -15,7 +15,7 @@
 #   • The torso parameters (baseline_torso_pitch, torso_pitch_deg) stay
 #     in the signature but the pipeline no longer passes them, so both
 #     default to 0.0 and head pitch is compared with its baseline
-#     directly.  Ticket 11 deletes them with the head-pose rework.
+#     directly.  The head-pose rework deletes them.
 #
 # Inputs:
 #   - face_mesh.FaceResult   (pitch, yaw, face_detected)
