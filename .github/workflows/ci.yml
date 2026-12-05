@@ -1,7 +1,10 @@
 name: CI
 
 on:
+  # Branches are tested through their PR; push covers main only, so a PR
+  # commit runs the matrix once, not twice.
   push:
+    branches: [main]
   pull_request:
   # Weekly run on main against the newest releases (no constraints.txt), so a
   # breaking upstream release shows up here before a pin update meets it.
