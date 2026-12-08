@@ -4,7 +4,10 @@
 # 10 s) and computes robust median baselines for downstream
 # engines:
 #   - fatigue_engine.py   → baseline_ear, baseline_mar
-#   - distraction_engine.py → baseline_pitch, baseline_yaw
+#   - fatigue_engine path   → baseline_pitch (solvePnP; baseline_yaw
+#                             is kept alongside for the debug overlay)
+#   - distraction_engine.py → baseline_head_pitch_m, baseline_head_yaw_m
+#                             (transformation-matrix angles)
 #
 # Thread: pure; fed from the CV worker thread.  The posture baselines
 # (shoulder, neck ratio, nose-forward, shoulder roll) and the lateral
@@ -70,6 +73,12 @@ class CalibrationResult:
         Median head pitch (degrees) — neutral vertical gaze.
     baseline_yaw : float
         Median head yaw (degrees) — neutral horizontal gaze.
+    baseline_head_pitch_m : float
+        Median matrix head pitch (``FaceResult.head_pitch``, degrees).
+        The distraction engine's pitch baseline.
+    baseline_head_yaw_m : float
+        Median matrix head yaw (``FaceResult.head_yaw``, degrees).
+        The distraction engine's yaw baseline.
     """
 
     baseline_ear: float
@@ -78,6 +87,8 @@ class CalibrationResult:
     baseline_mar_std: float
     baseline_pitch: float
     baseline_yaw: float
+    baseline_head_pitch_m: float
+    baseline_head_yaw_m: float
 
 
 # ── CalibrationRunner ───────────────────────────────────────────
@@ -107,6 +118,8 @@ class CalibrationRunner:
         self._mars: list[float] = []
         self._pitches: list[float] = []
         self._yaws: list[float] = []
+        self._head_pitches: list[float] = []
+        self._head_yaws: list[float] = []
 
         self._start_time: float | None = None
         self._result: CalibrationResult | None = None
@@ -164,6 +177,8 @@ class CalibrationRunner:
             self._mars.append(face.mar)
             self._pitches.append(face.pitch)
             self._yaws.append(face.yaw)
+            self._head_pitches.append(face.head_pitch)
+            self._head_yaws.append(face.head_yaw)
 
         # ── Check if the window has elapsed ─────────────────────
         if self.elapsed_s < self._duration_s:
@@ -195,11 +210,14 @@ class CalibrationRunner:
             # i.e. the opposite of the true resting direction.
             baseline_pitch=circular_median_deg(self._pitches) if face_ok else 0.0,
             baseline_yaw=circular_median_deg(self._yaws) if face_ok else 0.0,
+            baseline_head_pitch_m=circular_median_deg(self._head_pitches) if face_ok else 0.0,
+            baseline_head_yaw_m=circular_median_deg(self._head_yaws) if face_ok else 0.0,
         )
 
         log.info(
             "Calibration complete — %d face samples.  "
-            "Baselines: EAR=%.3f±%.3f  MAR=%.3f±%.3f  pitch=%.1f°  yaw=%.1f°",
+            "Baselines: EAR=%.3f±%.3f  MAR=%.3f±%.3f  pitch=%.1f°  yaw=%.1f°  "
+            "head_pitch_m=%.1f°  head_yaw_m=%.1f°",
             len(self._ears),
             self._result.baseline_ear,
             self._result.baseline_ear_std,
@@ -207,6 +225,8 @@ class CalibrationRunner:
             self._result.baseline_mar_std,
             self._result.baseline_pitch,
             self._result.baseline_yaw,
+            self._result.baseline_head_pitch_m,
+            self._result.baseline_head_yaw_m,
         )
 
     # ── Dunder helpers ──────────────────────────────────────────

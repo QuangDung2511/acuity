@@ -350,8 +350,9 @@ class Event:
     duration : float
         Duration of the event in **seconds**.
     reason : str | None
-        Why the engine fired (e.g. ``'microsleep'``).  ``None`` for
-        event types whose engine gives no reason (distraction, away).
+        Why the engine fired (e.g. ``'microsleep'``, ``'head_turn'``,
+        ``'face_lost'``).  ``None`` for event types whose engine gives
+        no reason (away).
     label : str | None
         The user's verdict from the post-session review:
         ``EVENT_LABEL_CORRECT`` or ``EVENT_LABEL_FALSE_ALARM``.

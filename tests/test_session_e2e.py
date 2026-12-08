@@ -44,6 +44,7 @@ import acuity.core.distraction_engine as distraction_engine
 import acuity.db.database as database
 from acuity.core.calibration import CalibrationRunner
 from acuity.core.face_mesh import FaceResult
+from acuity.core.foreground_state import ForegroundState
 from acuity.core.pose_tracker import PoseResult
 from acuity.core.session_manager import SessionManager, SessionState
 from acuity.db import queries
@@ -101,9 +102,11 @@ class _FakeFaceMesh:
             ear_avg=0.30,
             mar=0.05,
             pitch=0.0,
-            yaw=self._scene.head_yaw,
+            yaw=0.0,
             roll=0.0,
             face_detected=True,
+            head_pitch=0.0,
+            head_yaw=self._scene.head_yaw,
         )
 
     def close(self) -> None:
@@ -186,7 +189,7 @@ def test_session_runs_end_to_end_through_the_real_pipeline(qtbot, harness):
     _turn_away_until_logged(qtbot, scene, logged, 1)
     qtbot.wait(300)  # a duplicate connection would deliver a second copy
     events = queries.get_events_for_session(sm.session_id)
-    assert [e.event_type for e in events] == [EVENT_DISTRACTION_POSE]
+    assert [(e.event_type, e.reason) for e in events] == [(EVENT_DISTRACTION_POSE, "head_turn")]
     assert len(logged) == 1
     first_block_id = events[0].block_id
 
@@ -214,6 +217,25 @@ def test_session_runs_end_to_end_through_the_real_pipeline(qtbot, harness):
     assert sm.state == SessionState.IDLE
     assert queries.get_session(session_id).end_time is not None
     assert source_log == ["open", "release", "open", "release"]
+
+
+def test_unfocused_window_pauses_head_pose_through_the_pipeline(qtbot, harness):
+    """While the window tracker reports an unfocused app, a turned head
+    raises nothing (that episode is the window tracker's); once the
+    foreground is back on focus work the same turn fires."""
+    sm, scene, _, _, logged = harness
+
+    sm.start_session()
+    qtbot.waitUntil(lambda: sm.state == SessionState.FOCUS, timeout=_WAIT_MS)
+
+    sm.pipeline.set_foreground_state(ForegroundState.UNFOCUSED)
+    scene.head_yaw = 90.0
+    qtbot.wait(1500)  # three times the 0.5 s threshold
+    assert logged == []
+
+    sm.pipeline.set_foreground_state(ForegroundState.FOCUS)
+    qtbot.waitUntil(lambda: len(logged) == 1, timeout=_WAIT_MS)
+    scene.head_yaw = 0.0
 
 
 class _FakeReviewDialog:

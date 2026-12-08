@@ -19,10 +19,14 @@ APP_VERSION = "1.0.0"
 CALIBRATION_DURATION_S = 10  # seconds
 
 # ── Focus / Distraction — Head Pose (Trigger A) ────────────────
-# "Bounds: Min 5s | Max 300s  |  Initial Setting: 15s"
-HEAD_POSE_THRESHOLD_MIN_S = 5  # seconds
+# How long the head must stay turned away before a "looking away" alert.
+# The minimum rose from 5 s to 10 s and the default from 15 s to 20 s
+# because the 5 s setting fired on every glance at notes (private
+# corpus, n=1).  The new values themselves are an unmeasured default,
+# tune from labels.  The 300 s ceiling is an unmeasured default.
+HEAD_POSE_THRESHOLD_MIN_S = 10  # seconds
 HEAD_POSE_THRESHOLD_MAX_S = 300  # seconds
-HEAD_POSE_THRESHOLD_DEFAULT_S = 15  # seconds
+HEAD_POSE_THRESHOLD_DEFAULT_S = 20  # seconds
 
 # ── Desk Writing Mode ──────────────────────────────────────────
 # When enabled, suppresses head-pose distraction (Trigger A) and

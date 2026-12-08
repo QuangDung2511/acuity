@@ -96,6 +96,7 @@ source_modules = [
     "acuity.core.presence",
     "acuity.core.calibration",
     "acuity.core.distraction_engine",
+    "acuity.core.foreground_state",
     "acuity.core.insights_metrics",
 ]
 forbidden_modules = ["PySide6"]

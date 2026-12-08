@@ -9,8 +9,12 @@
 # baseline must go through :func:`wrap_deg` so the result is the
 # true shortest-arc difference.
 #
+# matrix_to_pitch_yaw_deg reads head direction from the face
+# landmarker's transformation matrix: pitch is bounded to ±90°, so it
+# never lands on the wrap boundary the solvePnP decomposition sat on.
+#
 # Used by:
-#   - face_mesh.py         (pitch normalisation + smoothing)
+#   - face_mesh.py         (pitch normalisation + smoothing, matrix angles)
 #   - calibration.py       (baseline pitch/yaw)
 #   - fatigue_engine.py    (EAR gate, head-nod detection)
 #   - distraction_engine.py(head-pose deviation)
@@ -25,7 +29,7 @@ from collections.abc import Sequence
 
 import numpy as np
 
-__all__ = ["wrap_deg", "circular_median_deg", "ema_angle_deg"]
+__all__ = ["wrap_deg", "circular_median_deg", "ema_angle_deg", "matrix_to_pitch_yaw_deg"]
 
 
 def wrap_deg(angle_deg: float) -> float:
@@ -116,3 +120,37 @@ def ema_angle_deg(previous_deg: float, new_deg: float, alpha: float) -> float:
     """
     delta = wrap_deg(new_deg - previous_deg)
     return wrap_deg(previous_deg + alpha * delta)
+
+
+def matrix_to_pitch_yaw_deg(matrix: np.ndarray) -> tuple[float, float]:
+    """Head pitch and yaw (degrees) from a face transformation matrix.
+
+    The face landmarker's matrix maps the canonical face model, which
+    looks along +Z with +Y up, into camera space (right-handed, +Y up,
+    +X to the image right).  Its third rotation column is therefore the
+    direction the face points, and pitch and yaw are that direction's
+    elevation and azimuth:
+
+    * pitch = asin(forward_y): positive is looking up, bounded to ±90°.
+    * yaw = atan2(forward_x, forward_z): positive is turned toward the
+      image right, 0° facing the camera.
+
+    Reading the forward axis alone makes both angles blind to roll, so a
+    sideways lean or head tilt does not register as a look down.  The
+    column is normalised, so any uniform scale in the matrix cancels.
+
+    Parameters
+    ----------
+    matrix : np.ndarray
+        A 4x4 transform (or its 3x3 rotation block).
+
+    Returns
+    -------
+    (pitch, yaw)
+        Degrees; pitch in ``[-90, 90]``, yaw in ``[-180, 180)``.
+    """
+    forward = np.asarray(matrix, dtype=np.float64)[:3, 2]
+    forward = forward / np.linalg.norm(forward)
+    pitch = math.degrees(math.asin(float(np.clip(forward[1], -1.0, 1.0))))
+    yaw = math.degrees(math.atan2(float(forward[0]), float(forward[2])))
+    return pitch, wrap_deg(yaw)

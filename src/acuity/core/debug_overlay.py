@@ -715,7 +715,7 @@ class DebugOverlayRenderer:
             _COLOR_OK if both else _COLOR_WARN,
         )
 
-        # ── Head-pose baselines ──────────────────────────────────
+        # ── Head-pose baselines (solvePnP, the fatigue path) ─────
         p.section("HEAD POSE (deg)")
         p.kv("Base P / Y", f"{snap.baseline_pitch:+.1f} / {snap.baseline_yaw:+.1f}")
         p.kv("Live P / Y", f"{snap.pitch:+.1f} / {snap.yaw:+.1f}")
@@ -835,17 +835,15 @@ class DebugOverlayRenderer:
         )
         p.kv(
             "Pitch d / tol",
-            f"{snap.pitch_delta:.1f} / {snap.head_pose_pitch_tolerance_deg:.0f}",
-            self._status_color(snap.pitch_delta, snap.head_pose_pitch_tolerance_deg),
+            f"{snap.head_pitch_delta_m:.1f} / {snap.head_pose_pitch_tolerance_deg:.0f}",
+            self._status_color(snap.head_pitch_delta_m, snap.head_pose_pitch_tolerance_deg),
         )
         p.kv(
             "Yaw d / tol",
-            f"{snap.yaw_delta:.1f} / {snap.head_pose_yaw_tolerance_deg:.0f}",
-            self._status_color(snap.yaw_delta, snap.head_pose_yaw_tolerance_deg),
+            f"{snap.head_yaw_delta_m:.1f} / {snap.head_pose_yaw_tolerance_deg:.0f}",
+            self._status_color(snap.head_yaw_delta_m, snap.head_pose_yaw_tolerance_deg),
         )
-        p.kv(
-            "Rel / cal", f"{snap.body_relative_pitch:+.1f} / {snap.calibrated_relative_pitch:+.1f}"
-        )
+        p.kv("Head m p / y", f"{snap.head_pitch_m:+.1f} / {snap.head_yaw_m:+.1f}")
 
         pose_timer_color = self._status_color(
             snap.pose_timer_elapsed_s, snap.pose_timer_threshold_s
