@@ -12,12 +12,16 @@
 # blink_score, yawn_threshold, fatigue_score and timestamp_wall, must
 # keep its name (tests/test_data_logger.py checks this).
 #
-# 50 columns grouped as:
+# 52 columns grouped as:
 #   Timing (3)       : timestamp_mono, timestamp_wall, frame_number
 #   Presence (1)     : presence
-#   Face mesh (12)   : face_detected, ear_left, ear_right, ear_avg,
+#   Face mesh (14)   : face_detected, ear_left, ear_right, ear_avg,
 #                      mar, mar_smoothed, pitch, yaw, roll, blink_score,
-#                      pitch_gated, ear_suppressed
+#                      pitch_gated, ear_suppressed, head_pitch_m,
+#                      head_yaw_m
+#                      (pitch/yaw are solvePnP, used by fatigue;
+#                      head_*_m are the transformation-matrix angles
+#                      the distraction engine judges)
 #   Fatigue raw (12) : smoothed_ear, blink_threshold, eyes_closed,
 #                      eyes_shut, perclos, blink_rate,
 #                      baseline_blink_rate, avg_blink_duration_ms,
@@ -31,6 +35,10 @@
 #                      microsleep_withheld
 #   Distraction (5)  : head_pose_deviated, pitch_delta, yaw_delta,
 #                      pose_timer_elapsed_s, pose_timer_fired
+#                      (head_pose_deviated is judged on the matrix
+#                      angles; pitch_delta / yaw_delta stay solvePnP
+#                      deltas, because the replay tool recovers the
+#                      fatigue baseline from pitch ± pitch_delta)
 #   Pose (1)         : pose_detected (presence input)
 #   Events (3)       : event_fired, event_type, event_reason
 #
@@ -78,6 +86,8 @@ _HEADERS: list[str] = [
     "blink_score",
     "pitch_gated",
     "ear_suppressed",
+    "head_pitch_m",
+    "head_yaw_m",
     # Fatigue raw
     "smoothed_ear",
     "blink_threshold",
@@ -119,7 +129,7 @@ _HEADERS: list[str] = [
     "event_reason",
 ]
 
-assert len(_HEADERS) == 50, f"Expected 50 columns, got {len(_HEADERS)}"
+assert len(_HEADERS) == 52, f"Expected 52 columns, got {len(_HEADERS)}"
 
 
 class DataLogger:
@@ -224,6 +234,8 @@ class DataLogger:
             "" if s.blink_score is None else f"{s.blink_score:.3f}",
             int(s.pitch_gated),
             int(s.ear_suppressed),
+            f"{s.head_pitch_m:.2f}",
+            f"{s.head_yaw_m:.2f}",
             # Fatigue raw
             f"{s.smoothed_ear:.4f}",
             f"{s.blink_threshold:.4f}",

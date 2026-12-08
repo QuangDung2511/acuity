@@ -48,6 +48,8 @@ _FAKE_CAL = CalibrationResult(
     baseline_mar_std=0.01,
     baseline_pitch=0.0,
     baseline_yaw=0.0,
+    baseline_head_pitch_m=0.0,
+    baseline_head_yaw_m=0.0,
 )
 
 

@@ -32,8 +32,14 @@ def _make_face(
     yaw: float = -2.0,
     roll: float = 1.0,
     landmarks_px=None,
+    head_pitch: float = -3.0,
+    head_yaw: float = 1.5,
 ):
-    """Minimal FaceResult stand-in (namespace object)."""
+    """Minimal FaceResult stand-in (namespace object).
+
+    ``pitch`` / ``yaw`` are the solvePnP angles; ``head_pitch`` /
+    ``head_yaw`` the matrix angles the distraction engine judges.
+    """
     m = MagicMock()
     m.face_detected = face_detected
     m.ear_left = ear_left
@@ -44,6 +50,8 @@ def _make_face(
     m.roll = roll
     m.landmarks_px = landmarks_px
     m.blink_score = None
+    m.head_pitch = head_pitch
+    m.head_yaw = head_yaw
     return m
 
 
@@ -63,11 +71,15 @@ def _make_cal(
     baseline_yaw: float = -1.0,
     baseline_ear: float = 0.34,
     baseline_ear_std: float = 0.02,
+    baseline_head_pitch_m: float = -2.0,
+    baseline_head_yaw_m: float = 1.0,
 ):
     """Minimal CalibrationResult stand-in."""
     m = MagicMock()
     m.baseline_pitch = baseline_pitch
     m.baseline_yaw = baseline_yaw
+    m.baseline_head_pitch_m = baseline_head_pitch_m
+    m.baseline_head_yaw_m = baseline_head_yaw_m
     m.baseline_ear = baseline_ear
     m.baseline_ear_std = baseline_ear_std
     return m
@@ -313,13 +325,14 @@ class TestSnapshotCalibrationBaselines:
 
 
 class TestSnapshotHeadPoseDeviation:
-    """head_pose_deviated flag logic is computed correctly."""
+    """head_pose_deviated mirrors what the distraction engine judges: the
+    matrix angles against the matrix baselines, never the solvePnP ones."""
 
     def test_deviated_when_pitch_exceeds_tolerance(self):
         """pitch delta = |10 - 2| = 8 > tolerance 5 → deviated."""
-        cal = _make_cal(baseline_pitch=2.0, baseline_yaw=0.0)
+        cal = _make_cal(baseline_head_pitch_m=2.0, baseline_head_yaw_m=0.0)
         de = _make_distraction_engine(head_pose_pitch_tolerance_deg=5.0)
-        face = _make_face(pitch=10.0, yaw=0.0)
+        face = _make_face(head_pitch=10.0, head_yaw=0.0)
         pipeline = _make_pipeline_with_engines(cal, de, _make_fatigue_engine())
         s = pipeline._build_debug_snapshot(
             face,
@@ -327,15 +340,15 @@ class TestSnapshotHeadPoseDeviation:
             PresenceState.PRESENT,
         )
         assert s.head_pose_deviated is True
-        assert s.pitch_delta == pytest.approx(8.0)
+        assert s.head_pitch_delta_m == pytest.approx(8.0)
 
     def test_not_deviated_when_within_tolerance(self):
         """pitch delta = |4 - 2| = 2 < tolerance 5 → not deviated."""
-        cal = _make_cal(baseline_pitch=2.0, baseline_yaw=0.0)
+        cal = _make_cal(baseline_head_pitch_m=2.0, baseline_head_yaw_m=0.0)
         de = _make_distraction_engine(
             head_pose_pitch_tolerance_deg=5.0, head_pose_yaw_tolerance_deg=5.0
         )
-        face = _make_face(pitch=4.0, yaw=0.0)
+        face = _make_face(head_pitch=4.0, head_yaw=0.0)
         pipeline = _make_pipeline_with_engines(cal, de, _make_fatigue_engine())
         s = pipeline._build_debug_snapshot(
             face,
@@ -346,9 +359,9 @@ class TestSnapshotHeadPoseDeviation:
 
     def test_deviated_on_yaw_alone(self):
         """yaw delta alone can trigger deviation."""
-        cal = _make_cal(baseline_pitch=0.0, baseline_yaw=0.0)
+        cal = _make_cal(baseline_head_pitch_m=0.0, baseline_head_yaw_m=0.0)
         de = _make_distraction_engine(head_pose_yaw_tolerance_deg=10.0)
-        face = _make_face(pitch=0.0, yaw=15.0)
+        face = _make_face(head_pitch=0.0, head_yaw=15.0)
         pipeline = _make_pipeline_with_engines(cal, de, _make_fatigue_engine())
         s = pipeline._build_debug_snapshot(
             face,
@@ -356,7 +369,34 @@ class TestSnapshotHeadPoseDeviation:
             PresenceState.PRESENT,
         )
         assert s.head_pose_deviated is True
-        assert s.yaw_delta == pytest.approx(15.0)
+        assert s.head_yaw_delta_m == pytest.approx(15.0)
+
+    def test_mirror_flip_pnp_pitch_does_not_mark_deviation(self):
+        """A solvePnP pitch on the mirror solution (-167°) must not show
+        as deviated on the overlay or in the CSV when the matrix angle,
+        which the engine judges, sits at baseline."""
+        cal = _make_cal(baseline_pitch=2.0, baseline_head_pitch_m=-2.0, baseline_head_yaw_m=1.0)
+        de = _make_distraction_engine()
+        face = _make_face(pitch=-167.0, head_pitch=-2.0, head_yaw=1.0)
+        pipeline = _make_pipeline_with_engines(cal, de, _make_fatigue_engine())
+        s = pipeline._build_debug_snapshot(face, _make_pose(), PresenceState.PRESENT)
+        assert s.head_pose_deviated is False
+        assert s.head_pitch_delta_m == pytest.approx(0.0)
+        assert (s.pitch, s.head_pitch_m) == (pytest.approx(-167.0), pytest.approx(-2.0))
+
+    def test_pitch_delta_stays_the_solvepnp_delta(self):
+        """The CSV's pitch_delta / yaw_delta are how the fatigue replay
+        tool recovers the solvePnP baseline (pitch ± pitch_delta).  If they
+        carried matrix deltas, every new recording would replay the
+        fatigue engine against a wrong baseline."""
+        cal = _make_cal(baseline_pitch=2.0, baseline_yaw=-1.0)
+        face = _make_face(pitch=9.0, yaw=3.0, head_pitch=-40.0, head_yaw=30.0)
+        pipeline = _make_pipeline_with_engines(
+            cal, _make_distraction_engine(), _make_fatigue_engine()
+        )
+        s = pipeline._build_debug_snapshot(face, _make_pose(), PresenceState.PRESENT)
+        assert s.pitch_delta == pytest.approx(7.0)
+        assert s.yaw_delta == pytest.approx(4.0)
 
 
 class TestSnapshotFatigueFields:

@@ -33,6 +33,8 @@ def _make_face(
     pitch: float = 0.0,
     yaw: float = 0.0,
     detected: bool = True,
+    head_pitch: float = 0.0,
+    head_yaw: float = 0.0,
 ) -> FaceResult:
     """Create a FaceResult with sensible defaults."""
     return FaceResult(
@@ -44,6 +46,8 @@ def _make_face(
         yaw=yaw,
         roll=0.0,
         face_detected=detected,
+        head_pitch=head_pitch,
+        head_yaw=head_yaw,
     )
 
 
@@ -136,6 +140,30 @@ class TestCalibrationRunnerUnit:
         finally:
             patcher.stop()
 
+    def test_matrix_head_pose_baselines_are_their_own_medians(self):
+        """The distraction engine compares matrix angles with matrix
+        baselines, so they must be the medians of head_pitch / head_yaw,
+        kept apart from the solvePnP baselines the fatigue engine uses."""
+        runner, advance, patcher = _make_runner_with_mock_time(1.0)
+        try:
+            # head_pitch: [-12, -10, -8, 30, -9] -> median -9 (30 is an outlier)
+            # head_yaw:   [4, 6, 5, 7, 3]        -> median 5
+            # PnP pitch stays at -167 throughout (the mirror solution).
+            head_pitches = [-12.0, -10.0, -8.0, 30.0, -9.0]
+            head_yaws = [4.0, 6.0, 5.0, 7.0, 3.0]
+            for hp, hy in zip(head_pitches, head_yaws, strict=True):
+                runner.feed(_make_face(pitch=-167.0, head_pitch=hp, head_yaw=hy))
+
+            advance(1.5)
+            runner.feed(_make_face(pitch=-167.0, head_pitch=-9.0, head_yaw=5.0))
+
+            r = runner.result
+            assert r.baseline_head_pitch_m == pytest.approx(-9.0)
+            assert r.baseline_head_yaw_m == pytest.approx(5.0)
+            assert r.baseline_pitch == pytest.approx(-167.0)
+        finally:
+            patcher.stop()
+
     def test_skips_undetected_face_samples(self):
         """Frames where face_detected=False must not pollute baselines."""
         runner, advance, patcher = _make_runner_with_mock_time(1.0)
@@ -174,6 +202,8 @@ class TestCalibrationRunnerUnit:
             assert runner.result.baseline_ear == 0.0
             assert runner.result.baseline_pitch == 0.0
             assert runner.result.baseline_yaw == 0.0
+            assert runner.result.baseline_head_pitch_m == 0.0
+            assert runner.result.baseline_head_yaw_m == 0.0
         finally:
             patcher.stop()
 
@@ -330,6 +360,16 @@ class TestCalibrationIntegration:
                 f"baseline_pitch={r.baseline_pitch} is not finite"
             )
             assert math.isfinite(r.baseline_yaw), f"baseline_yaw={r.baseline_yaw} is not finite"
+
+            # Matrix angles, unlike the PnP ones, read near zero for a
+            # user sitting straight at the camera.  A baseline far from
+            # zero would mean the matrix is decomposed on the wrong axes.
+            assert abs(r.baseline_head_pitch_m) < 30.0, (
+                f"baseline_head_pitch_m={r.baseline_head_pitch_m:.1f}"
+            )
+            assert abs(r.baseline_head_yaw_m) < 30.0, (
+                f"baseline_head_yaw_m={r.baseline_head_yaw_m:.1f}"
+            )
 
         finally:
             clock_patcher.stop()

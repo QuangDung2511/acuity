@@ -10,6 +10,7 @@ from __future__ import annotations
 from pathlib import Path
 from unittest.mock import patch
 
+import numpy as np
 import pytest
 
 from acuity.core.distraction_engine import (
@@ -18,7 +19,9 @@ from acuity.core.distraction_engine import (
     _clamp,
 )
 from acuity.core.face_mesh import FaceResult
+from acuity.core.foreground_state import ForegroundState
 from acuity.core.presence import PresenceState
+from acuity.utils.angles import matrix_to_pitch_yaw_deg
 from acuity.utils.constants import (
     EVENT_DISTRACTION_POSE,
     HEAD_POSE_THRESHOLD_DEFAULT_S,
@@ -42,17 +45,26 @@ def _make_face(
     pitch: float = 0.0,
     yaw: float = 0.0,
     detected: bool = True,
+    pnp_pitch: float = 0.0,
+    pnp_yaw: float = 0.0,
 ) -> FaceResult:
-    """Create a FaceResult with sensible defaults."""
+    """Create a FaceResult with sensible defaults.
+
+    ``pitch`` and ``yaw`` are the matrix head angles the engine reads
+    (``head_pitch`` / ``head_yaw``); ``pnp_pitch`` / ``pnp_yaw`` fill the
+    solvePnP fields the fatigue engine keeps using.
+    """
     return FaceResult(
         ear_left=0.30,
         ear_right=0.30,
         ear_avg=0.30,
         mar=0.0,
-        pitch=pitch,
-        yaw=yaw,
+        pitch=pnp_pitch,
+        yaw=pnp_yaw,
         roll=0.0,
         face_detected=detected,
+        head_pitch=pitch,
+        head_yaw=yaw,
     )
 
 
@@ -81,12 +93,15 @@ def _make_engine_with_mock_time(
     mock_time.monotonic = lambda: fake_time[0]
     mock_time.time = lambda: fake_time[0]  # for DistractionEvent.timestamp
 
-    engine = DistractionEngine(
-        baseline_pitch=baseline_pitch,
-        baseline_yaw=baseline_yaw,
-        head_pose_threshold_s=head_pose_threshold_s,
-        callback=callback,
-    )
+    # The timer tests use short thresholds to keep their arithmetic
+    # small; the user-facing minimum is covered by TestDistractionEngineInit.
+    with patch("acuity.core.distraction_engine.HEAD_POSE_THRESHOLD_MIN_S", 0.0):
+        engine = DistractionEngine(
+            baseline_pitch=baseline_pitch,
+            baseline_yaw=baseline_yaw,
+            head_pose_threshold_s=head_pose_threshold_s,
+            callback=callback,
+        )
 
     def advance(seconds: float) -> None:
         fake_time[0] += seconds
@@ -129,7 +144,7 @@ class TestDistractionEngineInit:
         engine = DistractionEngine(
             baseline_pitch=0.0,
             baseline_yaw=0.0,
-            head_pose_threshold_s=1.0,  # below min 5s
+            head_pose_threshold_s=1.0,  # below the minimum
         )
         assert engine.head_pose_threshold_s == HEAD_POSE_THRESHOLD_MIN_S
 
@@ -802,6 +817,206 @@ class TestDeskWritingMode:
     not (_HAS_VIDEO and _HAS_MODELS),
     reason="Requires test_full_session.mp4 and face_landmarker.task model.",
 )
+def _face_from_matrix(rotation: np.ndarray, pnp_pitch: float = 0.0) -> FaceResult:
+    """A FaceResult whose head angles come from a synthetic face transform."""
+    m = np.eye(4)
+    m[:3, :3] = rotation
+    m[:3, 3] = [0.0, -2.0, -45.0]
+    head_pitch, head_yaw = matrix_to_pitch_yaw_deg(m)
+    return _make_face(pitch=head_pitch, yaw=head_yaw, pnp_pitch=pnp_pitch)
+
+
+def _rot_x(deg: float) -> np.ndarray:
+    a = np.radians(deg)
+    return np.array([[1, 0, 0], [0, np.cos(a), -np.sin(a)], [0, np.sin(a), np.cos(a)]])
+
+
+def _rot_z(deg: float) -> np.ndarray:
+    a = np.radians(deg)
+    return np.array([[np.cos(a), -np.sin(a), 0], [np.sin(a), np.cos(a), 0], [0, 0, 1]])
+
+
+class TestMatrixHeadPose:
+    """The engine judges the matrix head angles, not the solvePnP ones."""
+
+    def test_mirror_flip_reading_stays_within_tolerance(self):
+        """solvePnP could land on the mirror solution and read a frontal
+        face as about -167° pitch, which sat 167° from any baseline and
+        fired a false 'looking away'.  The matrix angle for the same face
+        (a slight 8° nod) stays inside the 50° pitch tolerance."""
+        events = []
+        engine, advance, patcher = _make_engine_with_mock_time(
+            head_pose_threshold_s=10.0,
+            callback=events.append,
+        )
+        try:
+            face = _face_from_matrix(_rot_x(8.0), pnp_pitch=-167.0)
+            for _ in range(60):
+                engine.update(face)
+                advance(1.0)
+            assert events == []
+        finally:
+            patcher.stop()
+
+    def test_sideways_lean_does_not_trigger(self):
+        """Leaning sideways rolls the head while the face still points at
+        the screen.  With no torso term, nothing turns a lean into a
+        'looking down' reading, so a minute of leaning fires nothing."""
+        events = []
+        engine, advance, patcher = _make_engine_with_mock_time(
+            head_pose_threshold_s=10.0,
+            callback=events.append,
+        )
+        try:
+            leaning = _face_from_matrix(_rot_z(35.0) @ _rot_x(5.0))
+            for _ in range(60):
+                engine.update(leaning)
+                advance(1.0)
+            assert events == []
+        finally:
+            patcher.stop()
+
+    def test_a_real_look_down_still_fires(self):
+        """The fix must not blind the engine: a 60° downward look, read
+        through the same matrix path, fires after the threshold."""
+        events = []
+        engine, advance, patcher = _make_engine_with_mock_time(
+            head_pose_threshold_s=10.0,
+            callback=events.append,
+        )
+        try:
+            looking_down = _face_from_matrix(_rot_x(60.0))
+            engine.update(looking_down)
+            advance(10.0)
+            engine.update(looking_down)
+            assert len(events) == 1
+        finally:
+            patcher.stop()
+
+
+class TestEventReason:
+    """The event says why it fired, so the review and insights can tell
+    a turned head from a face the camera lost."""
+
+    def test_head_turn_reason(self):
+        events = []
+        engine, advance, patcher = _make_engine_with_mock_time(
+            head_pose_threshold_s=5.0,
+            callback=events.append,
+        )
+        try:
+            engine.update(_make_face(yaw=60.0))
+            advance(5.0)
+            engine.update(_make_face(yaw=60.0))
+            assert [e.reason for e in events] == ["head_turn"]
+        finally:
+            patcher.stop()
+
+    def test_face_lost_reason(self):
+        events = []
+        engine, advance, patcher = _make_engine_with_mock_time(
+            head_pose_threshold_s=5.0,
+            callback=events.append,
+        )
+        try:
+            engine.update(_NO_FACE, PresenceState.PRESENT_NO_FACE)
+            advance(5.0)
+            engine.update(_NO_FACE, PresenceState.PRESENT_NO_FACE)
+            assert [e.reason for e in events] == ["face_lost"]
+        finally:
+            patcher.stop()
+
+
+class TestForegroundFusion:
+    """While the window tracker reports an unfocused app it owns the
+    distraction episode, so head pose must not raise a second alert for
+    the same distraction."""
+
+    def test_no_fire_while_unfocused(self):
+        events = []
+        engine, advance, patcher = _make_engine_with_mock_time(
+            head_pose_threshold_s=5.0,
+            callback=events.append,
+        )
+        try:
+            engine.foreground_state = ForegroundState.UNFOCUSED
+            for _ in range(60):
+                engine.update(_DEVIATED_FACE)
+                advance(1.0)
+            assert events == []
+        finally:
+            patcher.stop()
+
+    @pytest.mark.parametrize(
+        "state", [ForegroundState.FOCUS, ForegroundState.NEUTRAL, ForegroundState.UNKNOWN]
+    )
+    def test_fires_normally_when_not_unfocused(self, state):
+        """FOCUS, NEUTRAL (lock screen, Acuity itself) and UNKNOWN (no
+        tracker or no rules) leave head pose as the only detector."""
+        events = []
+        engine, advance, patcher = _make_engine_with_mock_time(
+            head_pose_threshold_s=5.0,
+            callback=events.append,
+        )
+        try:
+            engine.foreground_state = state
+            engine.update(_DEVIATED_FACE)
+            advance(5.0)
+            engine.update(_DEVIATED_FACE)
+            assert len(events) == 1
+        finally:
+            patcher.stop()
+
+    def test_paused_timer_resumes_rather_than_resets(self):
+        """6 s turned away, 30 s on an unfocused app, then back: the
+        episode picks up at 6 s.  It fires 4 s later with 10 s counted,
+        neither restarting from zero nor counting the paused 30 s."""
+        events = []
+        engine, advance, patcher = _make_engine_with_mock_time(
+            head_pose_threshold_s=10.0,
+            callback=events.append,
+        )
+        try:
+            engine.update(_DEVIATED_FACE)
+            advance(6.0)
+            engine.update(_DEVIATED_FACE)
+
+            engine.foreground_state = ForegroundState.UNFOCUSED
+            for _ in range(30):
+                engine.update(_DEVIATED_FACE)
+                advance(1.0)
+            assert events == []
+            assert engine.pose_elapsed_s == pytest.approx(6.0)
+
+            engine.foreground_state = ForegroundState.FOCUS
+            engine.update(_DEVIATED_FACE)
+            advance(3.9)
+            engine.update(_DEVIATED_FACE)
+            assert events == []
+            advance(0.1)
+            engine.update(_DEVIATED_FACE)
+            assert len(events) == 1
+            assert events[0].duration == pytest.approx(10.0)
+        finally:
+            patcher.stop()
+
+    def test_desk_writing_still_suppresses_under_focus(self):
+        events = []
+        engine, advance, patcher = _make_engine_with_mock_time(
+            head_pose_threshold_s=5.0,
+            callback=events.append,
+        )
+        try:
+            engine.foreground_state = ForegroundState.FOCUS
+            engine.desk_writing_mode = True
+            engine.update(_DEVIATED_FACE)
+            advance(30.0)
+            engine.update(_DEVIATED_FACE)
+            assert events == []
+        finally:
+            patcher.stop()
+
+
 class TestDistractionEngineIntegration:
     """Run DistractionEngine against the recorded test video.
 
@@ -879,24 +1094,23 @@ class TestDistractionEngineIntegration:
             events: list[DistractionEvent] = []
             deviation_seen = False  # track if _is_head_deviated ever fired
             engine = DistractionEngine(
-                baseline_pitch=cal.baseline_pitch,
-                baseline_yaw=cal.baseline_yaw,
+                baseline_pitch=cal.baseline_head_pitch_m,
+                baseline_yaw=cal.baseline_head_yaw_m,
                 head_pose_threshold_s=HEAD_POSE_THRESHOLD_MIN_S,
                 # Explicit tolerances rather than the production
-                # defaults (pitch 50°, yaw 40°).  Measured against
-                # this fixture, the subject's real look-away peaks at
-                # ~16° pitch / ~30° yaw, so the shipped tolerances are
-                # never crossed.  This assertion previously passed only
-                # because the head-pose wraparound defect manufactured
-                # ~354° deltas; with correct circular math the video
-                # must be judged on its actual content.
+                # defaults (pitch 50°, yaw 40°).  Measured on the matrix
+                # angles over segments 2-4 of this fixture, the
+                # subject's look-away peaks at ~24° pitch / ~16° yaw
+                # from baseline, and the longest run past 15° / 10°
+                # lasts ~2.4 s, so the shipped tolerances are never
+                # crossed and the video is judged on its content.
                 head_pose_pitch_tolerance_deg=15.0,
-                head_pose_yaw_tolerance_deg=20.0,
+                head_pose_yaw_tolerance_deg=10.0,
                 callback=events.append,
             )
             # Override internal threshold for the test because the video's
             # continuous deviation window is only ~2-3s before face tracking
-            # is lost (looking too far down). This bypasses the 5s minimum clamp.
+            # is lost (looking too far down). This bypasses the minimum clamp.
             engine._head_pose_threshold_s = 1.5
 
             # ── Phase 4: Skip to segment 2 (starts at ~18s) ─────
@@ -941,161 +1155,3 @@ class TestDistractionEngineIntegration:
         finally:
             face_analyzer.close()
             cap.release()
-
-
-# ═══════════════════════════════════════════════════════════════
-#  POSTURE-AWARE PITCH COMPENSATION TESTS
-# ═══════════════════════════════════════════════════════════════
-
-
-class TestBodyRelativePitch:
-    """Tests for body-relative pitch compensation.
-
-    When the user leans or hunches forward, their torso tilts and their
-    head pitch naturally shifts to keep looking at the screen. By comparing
-    head pitch to torso pitch, we isolate true head rotation from body movement.
-    """
-
-    def test_pure_head_movement(self):
-        """With torso_pitch_deg=0.0 (upright body), a large head pitch
-        deviation must still trigger the timer."""
-        events = []
-        engine, advance, patcher = _make_engine_with_mock_time(
-            head_pose_threshold_s=5.0,
-            baseline_pitch=0.0,
-            callback=events.append,
-        )
-        engine._baseline_torso_pitch = 0.0
-        try:
-            # Face pitched 55° from baseline — clearly exceeds 50° pitch tolerance.
-            deviated = _make_face(pitch=55.0, yaw=0.0)
-            engine.update(deviated, torso_pitch_deg=0.0)
-            advance(5.0)
-            engine.update(deviated, torso_pitch_deg=0.0)
-
-            pose_events = [e for e in events if e.event_type == EVENT_DISTRACTION_POSE]
-            assert len(pose_events) == 1, (
-                "Expected distraction to fire for 55° pitch deviation with upright body"
-            )
-        finally:
-            patcher.stop()
-
-    def test_pure_body_movement(self):
-        """When the head and body pitch shift by the exact same amount,
-        the body-relative pitch delta is 0°, preventing false triggers.
-
-        Intent: leaning forward to read ≠ distraction.
-        """
-        events = []
-        engine, advance, patcher = _make_engine_with_mock_time(
-            head_pose_threshold_s=5.0,
-            baseline_pitch=0.0,
-            callback=events.append,
-        )
-        engine._baseline_torso_pitch = 0.0
-        try:
-            # Both body and head tilted forward by 25°
-            shifted_face = _make_face(pitch=25.0, yaw=0.0)
-            engine.update(shifted_face, torso_pitch_deg=25.0)
-            advance(10.0)
-            engine.update(shifted_face, torso_pitch_deg=25.0)
-
-            pose_events = [e for e in events if e.event_type == EVENT_DISTRACTION_POSE]
-            assert len(pose_events) == 0, (
-                "Pure body movement should NOT trigger distraction timer. "
-                f"Got {len(pose_events)} event(s)."
-            )
-        finally:
-            patcher.stop()
-
-    def test_body_movement_does_not_affect_yaw(self):
-        """Yaw (left/right gaze) must NOT be affected by body pitch compensation."""
-        events = []
-        engine, advance, patcher = _make_engine_with_mock_time(
-            head_pose_threshold_s=5.0,
-            baseline_pitch=0.0,
-            baseline_yaw=0.0,
-            callback=events.append,
-        )
-        engine._baseline_torso_pitch = 0.0
-        try:
-            # Large yaw deviation (60°) while body pitches 25°
-            big_yaw = _make_face(pitch=25.0, yaw=60.0)
-            engine.update(big_yaw, torso_pitch_deg=25.0)
-            advance(5.0)
-            engine.update(big_yaw, torso_pitch_deg=25.0)
-
-            pose_events = [e for e in events if e.event_type == EVENT_DISTRACTION_POSE]
-            assert len(pose_events) == 1, (
-                "Large yaw deviation must still trigger distraction regardless of body pitch."
-            )
-        finally:
-            patcher.stop()
-
-    def test_combined_head_and_body_movement(self):
-        """If body pitches 20°, but head pitches 80° (60° true deviation),
-        it should still trigger since 60° > 50° tolerance."""
-        events = []
-        engine, advance, patcher = _make_engine_with_mock_time(
-            head_pose_threshold_s=5.0,
-            baseline_pitch=0.0,
-            callback=events.append,
-        )
-        engine._baseline_torso_pitch = 0.0
-        try:
-            # Body = 20°, Head = 80°. Body-relative = 60°.
-            combined = _make_face(pitch=80.0, yaw=0.0)
-            engine.update(combined, torso_pitch_deg=20.0)
-            advance(10.0)
-            engine.update(combined, torso_pitch_deg=20.0)
-
-            pose_events = [e for e in events if e.event_type == EVENT_DISTRACTION_POSE]
-            assert len(pose_events) == 1, (
-                "True head deviation exceeding tolerance must trigger timer."
-            )
-        finally:
-            patcher.stop()
-
-    def test_fallback_when_body_lost(self):
-        """When torso_pitch_deg=0.0 (pose lost), engine must fall back
-        to baseline_torso_pitch to prevent false positives."""
-        events = []
-        engine, advance, patcher = _make_engine_with_mock_time(
-            head_pose_threshold_s=5.0,
-            baseline_pitch=20.0,
-            callback=events.append,
-        )
-        # Assume calibrated body pitch was 20°
-        engine._baseline_torso_pitch = 20.0
-        try:
-            # If body lost, it defaults to 0.0. The engine should fallback to 20.0.
-            # Head is at 25°, relative is 25-20=5°. Delta is abs(5-0)=5°.
-            lost_body_face = _make_face(pitch=25.0, yaw=0.0)
-            engine.update(lost_body_face, torso_pitch_deg=0.0)
-            advance(10.0)
-            engine.update(lost_body_face, torso_pitch_deg=0.0)
-
-            pose_events = [e for e in events if e.event_type == EVENT_DISTRACTION_POSE]
-            assert len(pose_events) == 0, (
-                "Engine should fallback to baseline body pitch when current is 0.0."
-            )
-        finally:
-            patcher.stop()
-
-    def test_debug_relative_pitch_properties(self):
-        """debug_current_relative_pitch must reflect the computed body-relative
-        pitch after an update."""
-        engine, _, patcher = _make_engine_with_mock_time(
-            baseline_pitch=0.0,
-        )
-        engine._baseline_torso_pitch = 0.0
-        try:
-            assert engine.debug_current_relative_pitch == pytest.approx(0.0)
-
-            # After update with body=10, head=15. Relative = 5.
-            face = _make_face(pitch=15.0)
-            engine.update(face, torso_pitch_deg=10.0)
-            assert engine.debug_current_relative_pitch == pytest.approx(5.0, abs=0.1)
-            assert engine.debug_calibrated_relative_pitch == pytest.approx(0.0, abs=0.1)
-        finally:
-            patcher.stop()

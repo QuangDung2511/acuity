@@ -18,8 +18,9 @@
 # Thread: pure data.  Built on the CV worker, read by the overlay and
 # the data logger on the same thread.
 #
-# The original's phone and posture fields, the shoulder baselines and
-# torso_pitch_deg are gone with the detectors that produced them.
+# The original's phone and posture fields, the shoulder baselines,
+# torso_pitch_deg and the body-relative pitch pair are gone with the
+# detectors and the torso term that produced them.
 # pose_detected stays: the pose landmarker still feeds presence.
 # ─────────────────────────────────────────────────────────────────
 from __future__ import annotations
@@ -57,22 +58,36 @@ class DebugSnapshot:
         blink-confirm gate can be re-measured against the corpus — until
         now only its episode median (``episode_blink_confirm``) was kept,
         which cannot be re-thresholded or normalised offline.
+    head_pitch_m : float
+        Head pitch from the transformation matrix (degrees, positive =
+        looking up, bounded to ±90°).  The angle the distraction engine
+        judges; ``pitch`` above is the solvePnP angle fatigue uses.
+    head_yaw_m : float
+        Head yaw from the transformation matrix (degrees, positive =
+        turned toward the image right).
 
     baseline_pitch : float
-        Calibrated neutral head pitch (degrees).
+        Calibrated neutral solvePnP head pitch (degrees).
     baseline_yaw : float
-        Calibrated neutral head yaw (degrees).
+        Calibrated neutral solvePnP head yaw (degrees).
     baseline_ear : float
         Calibrated resting EAR (median).
     baseline_ear_std : float
         Standard deviation of EAR samples during calibration.
 
     head_pose_deviated : bool
-        Whether the current pitch/yaw exceeds the tolerance threshold.
+        Whether the matrix pitch/yaw exceeds the tolerance threshold.
+    head_pitch_delta_m : float
+        Shortest-arc ``|head_pitch_m − matrix pitch baseline|`` in degrees:
+        what the distraction engine compares with its pitch tolerance.
+    head_yaw_delta_m : float
+        Shortest-arc ``|head_yaw_m − matrix yaw baseline|`` in degrees.
     pitch_delta : float
-        ``abs(pitch − baseline_pitch)`` in degrees.
+        Shortest-arc ``|pitch − baseline_pitch|`` (solvePnP) in degrees.
+        Logged for the fatigue replay tool, which recovers the solvePnP
+        baseline from ``pitch ± pitch_delta``.
     yaw_delta : float
-        ``abs(yaw − baseline_yaw)`` in degrees.
+        Shortest-arc ``|yaw − baseline_yaw|`` (solvePnP) in degrees.
     head_pose_pitch_tolerance_deg : float
         Pitch tolerance before the distraction timer starts (°).
     head_pose_yaw_tolerance_deg : float
@@ -129,11 +144,6 @@ class DebugSnapshot:
     pose_detected : bool
         Whether MediaPipe Pose detected a body this frame (presence input).
 
-    body_relative_pitch : float
-        Body-relative head pitch (degrees).
-    calibrated_relative_pitch : float
-        Calibrated body-relative head pitch (degrees).
-
     fatigue_score : float
         Composite fatigue score in [0.0, 1.0] from the weighted 5-signal model.
     signal_perclos : float
@@ -180,17 +190,21 @@ class DebugSnapshot:
     yaw: float = 0.0
     roll: float = 0.0
     blink_score: float | None = None  # eyeBlink blendshape; None = no evidence
+    head_pitch_m: float = 0.0  # transformation-matrix pitch (distraction)
+    head_yaw_m: float = 0.0  # transformation-matrix yaw (distraction)
 
     # ── Calibration baselines ─────────────────────────────────────
-    baseline_pitch: float = 0.0
-    baseline_yaw: float = 0.0
+    baseline_pitch: float = 0.0  # solvePnP (fatigue)
+    baseline_yaw: float = 0.0  # solvePnP
     baseline_ear: float = 0.0
     baseline_ear_std: float = 0.0
 
     # ── Distraction engine — head pose ────────────────────────────
     head_pose_deviated: bool = False
-    pitch_delta: float = 0.0  # abs(pitch - baseline_pitch)
-    yaw_delta: float = 0.0  # abs(yaw - baseline_yaw)
+    head_pitch_delta_m: float = 0.0  # matrix delta, judged by the engine
+    head_yaw_delta_m: float = 0.0  # matrix delta, judged by the engine
+    pitch_delta: float = 0.0  # solvePnP delta (replay tool contract)
+    yaw_delta: float = 0.0  # solvePnP delta
     head_pose_pitch_tolerance_deg: float = 20.0
     head_pose_yaw_tolerance_deg: float = 15.0
     pose_timer_elapsed_s: float = 0.0
@@ -235,7 +249,3 @@ class DebugSnapshot:
 
     # ── Pose landmarker (presence input) ──────────────────────────
     pose_detected: bool = False
-
-    # ── Distraction engine — body relative pitch ────────────────────
-    body_relative_pitch: float = 0.0
-    calibrated_relative_pitch: float = 0.0

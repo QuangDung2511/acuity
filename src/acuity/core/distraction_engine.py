@@ -5,22 +5,32 @@
 #     baseline.  The timer starts when the deviation begins and resets
 #     when it clears.  Past the user-configurable threshold, one
 #     Distraction_Pose event fires per episode via the callback.
+#   • Pause (not reset) the timer while the foreground window is
+#     UNFOCUSED: the window tracker owns that episode, so one
+#     distraction never raises two alerts.
 #
 # Thread: pure.  No Qt and no I/O; the CV worker calls update() once
 # per frame.  It reads time.monotonic() itself (ported behaviour).
 #
 # Design:
+#   • Head direction comes from the face landmarker's transformation
+#     matrix (FaceResult.head_pitch / head_yaw), not solvePnP.  The PnP
+#     decomposition could flip to the mirror solution (a frontal face
+#     read as about -167° pitch), and the old torso correction turned a
+#     sideways lean into a look down.  Matrix pitch is bounded to ±90°
+#     and blind to roll, so neither happens; the torso term is gone.
 #   • The original's second timer (phone in frame) is gone with the
 #     phone detector.
-#   • The torso parameters (baseline_torso_pitch, torso_pitch_deg) stay
-#     in the signature but the pipeline no longer passes them, so both
-#     default to 0.0 and head pitch is compared with its baseline
-#     directly.  The head-pose rework deletes them.
+#   • The foreground state is a plain attribute the GUI thread writes;
+#     update() turns its edges into pause bookkeeping on the worker
+#     thread, so the timer is only ever touched from one thread.
 #
 # Inputs:
-#   - face_mesh.FaceResult   (pitch, yaw, face_detected)
+#   - face_mesh.FaceResult   (head_pitch, head_yaw, face_detected)
 #   - presence.PresenceState (PRESENT / PRESENT_NO_FACE / ABSENT)
-#   - calibration.CalibrationResult (baseline_pitch, baseline_yaw)
+#   - calibration.CalibrationResult (baseline_head_pitch_m,
+#                                    baseline_head_yaw_m)
+#   - foreground_state.ForegroundState (from the window tracker)
 #
 # Thresholds sourced from acuity/utils/constants.py.
 # ─────────────────────────────────────────────────────────────────
@@ -31,6 +41,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from acuity.core.face_mesh import FaceResult
+from acuity.core.foreground_state import ForegroundState
 from acuity.core.presence import PresenceState
 from acuity.utils.angles import wrap_deg
 from acuity.utils.constants import (
@@ -43,12 +54,21 @@ from acuity.utils.logger import get_logger
 
 log = get_logger(__name__)
 
-# Separate tolerances — pitch is more forgiving because residual
-# expression noise and natural reading posture shifts primarily
-# affect the vertical axis.  Yaw (left/right) is a cleaner
-# signal for "looking away from screen".
+# Separate tolerances — pitch is more forgiving because natural
+# reading posture shifts mostly move the vertical axis.  Yaw
+# (left/right) is a cleaner signal for "looking away from screen".
+# Both values were set on the solvePnP angles and carried over
+# unchanged to the matrix angles: unmeasured default on the matrix
+# angles, tune from labels (the head_pitch_m / head_yaw_m CSV columns
+# exist for that).
 _HEAD_POSE_PITCH_TOLERANCE_DEG = 50.0
 _HEAD_POSE_YAW_TOLERANCE_DEG = 40.0
+
+# Event reasons.  A face the camera lost while the body stays in frame
+# (PRESENT_NO_FACE) counts as looking away: 3 of 4 labelled
+# PRESENT_NO_FACE events were real distractions (private corpus, n=1).
+REASON_HEAD_TURN = "head_turn"
+REASON_FACE_LOST = "face_lost"
 
 
 # ── Data structures ─────────────────────────────────────────────
@@ -62,6 +82,9 @@ class DistractionEvent:
     ----------
     event_type : str
         ``EVENT_DISTRACTION_POSE``.
+    reason : str
+        ``REASON_HEAD_TURN`` or ``REASON_FACE_LOST``: what held the
+        episode on the frame it fired.
     duration : float
         Continuous duration (seconds) of the distraction at the
         moment the event fires.
@@ -70,6 +93,7 @@ class DistractionEvent:
     """
 
     event_type: str
+    reason: str
     duration: float
     timestamp: float
 
@@ -87,9 +111,11 @@ class DistractionEngine:
     Parameters
     ----------
     baseline_pitch : float
-        Calibrated neutral head pitch (degrees).
+        Calibrated neutral matrix head pitch (degrees),
+        ``CalibrationResult.baseline_head_pitch_m``.
     baseline_yaw : float
-        Calibrated neutral head yaw (degrees).
+        Calibrated neutral matrix head yaw (degrees),
+        ``CalibrationResult.baseline_head_yaw_m``.
     head_pose_threshold_s : float
         Seconds of continuous head-pose deviation before firing.
         Clamped to ``[HEAD_POSE_THRESHOLD_MIN_S, HEAD_POSE_THRESHOLD_MAX_S]``.
@@ -115,8 +141,8 @@ class DistractionEngine:
         from acuity.core.calibration import CalibrationResult
 
         engine = DistractionEngine(
-            baseline_pitch=cal.baseline_pitch,
-            baseline_yaw=cal.baseline_yaw,
+            baseline_pitch=cal.baseline_head_pitch_m,
+            baseline_yaw=cal.baseline_head_yaw_m,
             callback=my_handler,
         )
 
@@ -130,7 +156,6 @@ class DistractionEngine:
         self,
         baseline_pitch: float,
         baseline_yaw: float,
-        baseline_torso_pitch: float = 0.0,
         head_pose_threshold_s: float = HEAD_POSE_THRESHOLD_DEFAULT_S,
         head_pose_pitch_tolerance_deg: float = _HEAD_POSE_PITCH_TOLERANCE_DEG,
         head_pose_yaw_tolerance_deg: float = _HEAD_POSE_YAW_TOLERANCE_DEG,
@@ -139,11 +164,11 @@ class DistractionEngine:
     ) -> None:
         self._baseline_pitch = baseline_pitch
         self._baseline_yaw = baseline_yaw
-        self._baseline_torso_pitch = baseline_torso_pitch
         self._head_pose_pitch_tolerance_deg = head_pose_pitch_tolerance_deg
         self._head_pose_yaw_tolerance_deg = head_pose_yaw_tolerance_deg
         self._callback = callback
         self._desk_writing_mode = desk_writing_mode
+        self._foreground_state = ForegroundState.UNKNOWN
 
         # Clamp thresholds to spec bounds.
         self._head_pose_threshold_s = _clamp(
@@ -155,10 +180,8 @@ class DistractionEngine:
         # ── Timer state (head pose) ─────────────────────────────
         self._pose_start: float | None = None
         self._pose_fired: bool = False
-
-        # Body-relative pitch values for debug overlay.
-        self._last_current_relative_pitch: float = 0.0
-        self._last_calibrated_relative_pitch: float = 0.0
+        # Set while the foreground is UNFOCUSED: when the pause began.
+        self._paused_at: float | None = None
 
         log.info(
             "DistractionEngine initialised "
@@ -197,6 +220,20 @@ class DistractionEngine:
             )
 
     @property
+    def foreground_state(self) -> ForegroundState:
+        """The window tracker's latest verdict on the foreground window.
+
+        ``UNFOCUSED`` pauses the head-pose timer; ``FOCUS``, ``NEUTRAL``
+        and ``UNKNOWN`` let it run.  Defaults to ``UNKNOWN``.
+        """
+        return self._foreground_state
+
+    @foreground_state.setter
+    def foreground_state(self, value: ForegroundState) -> None:
+        # A plain store: update() applies the pause on the worker thread.
+        self._foreground_state = value
+
+    @property
     def head_pose_threshold_s(self) -> float:
         """Current head-pose threshold (seconds)."""
         return self._head_pose_threshold_s
@@ -215,10 +252,14 @@ class DistractionEngine:
 
     @property
     def pose_elapsed_s(self) -> float:
-        """Seconds the head-pose timer has been running (0.0 if idle)."""
+        """Seconds the head-pose timer has counted (0.0 if idle).
+
+        Frozen while the timer is paused for an unfocused window.
+        """
         if self._pose_start is None:
             return 0.0
-        return time.monotonic() - self._pose_start
+        now = self._paused_at if self._paused_at is not None else time.monotonic()
+        return now - self._pose_start
 
     # ── Debug diagnostic properties ─────────────────────
     # Read-only getters that expose internal state for the debug
@@ -227,12 +268,12 @@ class DistractionEngine:
 
     @property
     def debug_baseline_pitch(self) -> float:
-        """Calibrated neutral head pitch (degrees)."""
+        """Calibrated neutral matrix head pitch (degrees)."""
         return self._baseline_pitch
 
     @property
     def debug_baseline_yaw(self) -> float:
-        """Calibrated neutral head yaw (degrees)."""
+        """Calibrated neutral matrix head yaw (degrees)."""
         return self._baseline_yaw
 
     @property
@@ -250,23 +291,12 @@ class DistractionEngine:
         """True if the head-pose timer already fired in the current episode."""
         return self._pose_fired
 
-    @property
-    def debug_current_relative_pitch(self) -> float:
-        """Body-relative head pitch (degrees)."""
-        return self._last_current_relative_pitch
-
-    @property
-    def debug_calibrated_relative_pitch(self) -> float:
-        """Calibrated body-relative head pitch (degrees)."""
-        return self._last_calibrated_relative_pitch
-
     # ── Public API ──────────────────────────────────────────────
 
     def update(
         self,
         face: FaceResult,
         presence: PresenceState = PresenceState.PRESENT,
-        torso_pitch_deg: float = 0.0,
     ) -> None:
         """Process one frame's results and advance the head-pose timer.
 
@@ -279,23 +309,34 @@ class DistractionEngine:
             When ``PRESENT_NO_FACE``, the head-pose timer keeps
             running (user is present but looking away).
             Defaults to ``PRESENT`` for backward compatibility.
-        torso_pitch_deg : float
-            Current torso pitch (degrees). Used to normalize
-            head pitch against body movement. Defaults to 0.0.
 
         Call this once per frame during a focus block.  When the timer
         exceeds its threshold, the registered callback fires once.
         The timer continues running (so ``pose_elapsed_s`` reflects
         total episode duration) but will not fire again until the
         condition clears and recurs.
-        """
-        effective_torso_pitch = (
-            torso_pitch_deg if torso_pitch_deg != 0.0 else self._baseline_torso_pitch
-        )
 
+        While the foreground is ``UNFOCUSED`` the timer is paused: it
+        neither advances, fires nor clears, and resumes from the same
+        count once the state changes back.
+        """
         now = time.monotonic()
-        if not self._desk_writing_mode:
-            self._update_pose_timer(face, now, presence, effective_torso_pitch)
+        if self._desk_writing_mode:
+            return
+
+        if self._foreground_state is ForegroundState.UNFOCUSED:
+            if self._paused_at is None:
+                self._paused_at = now
+                log.debug("Head-pose timer paused: foreground unfocused.")
+            return
+        if self._paused_at is not None:
+            # Shift the episode start past the pause so it resumes.
+            if self._pose_start is not None:
+                self._pose_start += now - self._paused_at
+            self._paused_at = None
+            log.debug("Head-pose timer resumed.")
+
+        self._update_pose_timer(face, now, presence)
 
     def reset(self) -> None:
         """Reset the head-pose timer to idle.
@@ -305,18 +346,16 @@ class DistractionEngine:
         """
         self._pose_start = None
         self._pose_fired = False
+        self._paused_at = None
         log.debug("DistractionEngine timers reset.")
 
-    def set_baselines(
-        self, baseline_pitch: float, baseline_yaw: float, baseline_torso_pitch: float = 0.0
-    ) -> None:
+    def set_baselines(self, baseline_pitch: float, baseline_yaw: float) -> None:
         """Update calibration baselines (e.g. after re-calibration).
 
         Also resets the timer to avoid stale state.
         """
         self._baseline_pitch = baseline_pitch
         self._baseline_yaw = baseline_yaw
-        self._baseline_torso_pitch = baseline_torso_pitch
         self.reset()
         log.info(
             "Baselines updated (pitch=%.1f°, yaw=%.1f°).",
@@ -330,7 +369,6 @@ class DistractionEngine:
         self,
         face: FaceResult,
         presence: PresenceState,
-        torso_pitch_deg: float = 0.0,
     ) -> bool:
         """True if the head pose has deviated beyond tolerance."""
         if presence == PresenceState.PRESENT_NO_FACE:
@@ -338,18 +376,11 @@ class DistractionEngine:
         if not face.face_detected:
             return False
 
-        # Body-relative pitch: head pitch minus torso pitch
-        # This stays stable when the whole body moves
-        current_relative_pitch = face.pitch - torso_pitch_deg
-        calibrated_relative_pitch = self._baseline_pitch - self._baseline_torso_pitch
-        self._last_current_relative_pitch = current_relative_pitch
-        self._last_calibrated_relative_pitch = calibrated_relative_pitch
-
         # Shortest-arc differences — a plain subtraction across the
         # ±180° boundary reports a few degrees of movement as ~360°
         # and trips the tolerance on every crossing.
-        pitch_delta = abs(wrap_deg(current_relative_pitch - calibrated_relative_pitch))
-        yaw_delta = abs(wrap_deg(face.yaw - self._baseline_yaw))
+        pitch_delta = abs(wrap_deg(face.head_pitch - self._baseline_pitch))
+        yaw_delta = abs(wrap_deg(face.head_yaw - self._baseline_yaw))
 
         return (
             pitch_delta > self._head_pose_pitch_tolerance_deg
@@ -361,10 +392,9 @@ class DistractionEngine:
         face: FaceResult,
         now: float,
         presence: PresenceState,
-        torso_pitch_deg: float = 0.0,
     ) -> None:
         """Advance or reset the head-pose deviation timer."""
-        if self._is_head_deviated(face, presence, torso_pitch_deg):
+        if self._is_head_deviated(face, presence):
             # Condition active — start or continue timing.
             if self._pose_start is None:
                 self._pose_start = now
@@ -374,7 +404,12 @@ class DistractionEngine:
             elapsed = now - self._pose_start
             if elapsed >= self._head_pose_threshold_s and not self._pose_fired:
                 self._pose_fired = True
-                self._fire(EVENT_DISTRACTION_POSE, elapsed)
+                reason = (
+                    REASON_FACE_LOST
+                    if presence == PresenceState.PRESENT_NO_FACE
+                    else REASON_HEAD_TURN
+                )
+                self._fire(EVENT_DISTRACTION_POSE, reason, elapsed)
         else:
             # Condition cleared — log episode duration if one was active.
             if self._pose_start is not None:
@@ -383,14 +418,15 @@ class DistractionEngine:
                 self._pose_start = None
                 self._pose_fired = False
 
-    def _fire(self, event_type: str, duration: float) -> None:
+    def _fire(self, event_type: str, reason: str, duration: float) -> None:
         """Create a DistractionEvent and dispatch it."""
         event = DistractionEvent(
             event_type=event_type,
+            reason=reason,
             duration=duration,
             timestamp=time.time(),
         )
-        log.info("Distraction event: %s (%.1f s).", event_type, duration)
+        log.info("Distraction event: %s/%s (%.1f s).", event_type, reason, duration)
         if self._callback is not None:
             self._callback(event)
 
