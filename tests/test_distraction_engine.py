@@ -808,15 +808,6 @@ class TestDeskWritingMode:
             patcher.stop()
 
 
-# ═══════════════════════════════════════════════════════════════
-#  INTEGRATION TEST — real video + MediaPipe model
-# ═══════════════════════════════════════════════════════════════
-
-
-@pytest.mark.skipif(
-    not (_HAS_VIDEO and _HAS_MODELS),
-    reason="Requires test_full_session.mp4 and face_landmarker.task model.",
-)
 def _face_from_matrix(rotation: np.ndarray, pnp_pitch: float = 0.0) -> FaceResult:
     """A FaceResult whose head angles come from a synthetic face transform."""
     m = np.eye(4)
@@ -1017,6 +1008,15 @@ class TestForegroundFusion:
             patcher.stop()
 
 
+# ═══════════════════════════════════════════════════════════════
+#  INTEGRATION TEST — real video + MediaPipe model
+# ═══════════════════════════════════════════════════════════════
+
+
+@pytest.mark.skipif(
+    not (_HAS_VIDEO and _HAS_MODELS),
+    reason="Requires test_full_session.mp4 and face_landmarker.task model.",
+)
 class TestDistractionEngineIntegration:
     """Run DistractionEngine against the recorded test video.
 
