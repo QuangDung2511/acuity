@@ -17,12 +17,15 @@
 #   • Handles skip-rest (records actual elapsed time)
 #   • Handles pause / resume (paused time excluded from duration)
 #   • On return from AWAY, triggers silent re-calibration
+#   • Runs the focus watcher only in FOCUS: its events take the same
+#     path as the pipeline's, and its verdict on the foreground window
+#     is passed to the current pipeline for the head-pose pause
 #
 # Thread: GUI.
 #   SessionManager is a QObject living on the GUI thread.  It
 #   communicates with CVPipelineThread via signal/slot connections.
-#   QTimers (focus countdown, rest countdown, away countdown) also
-#   run on the GUI thread.
+#   QTimers (focus countdown, rest countdown, away countdown) and the
+#   focus watcher's poll also run on the GUI thread.
 # ─────────────────────────────────────────────────────────────────
 from __future__ import annotations
 
@@ -34,8 +37,10 @@ from PySide6.QtCore import QCoreApplication, QObject, QTimer, Signal
 
 from acuity.core.calibration import CalibrationResult
 from acuity.core.cv_pipeline import CVPipelineThread, EventData
+from acuity.core.focus_watcher import FocusWatcher
+from acuity.core.foreground_state import ForegroundState
 from acuity.db import queries
-from acuity.system import power
+from acuity.system import foreground, power
 from acuity.utils.config import ConfigManager
 from acuity.utils.constants import (
     EVENT_AWAY,
@@ -179,6 +184,13 @@ class SessionManager(QObject):
         if app is not None:
             app.aboutToQuit.connect(self._release_sleep)
 
+        # ── Window tracker ──────────────────────────────────────
+        # No rules yet, so every verdict is UNKNOWN and the feature is
+        # off until Settings supplies them.
+        self._focus_watcher = FocusWatcher(foreground.create_foreground(), parent=self)
+        self._focus_watcher.foreground_state_changed.connect(self._on_foreground_state_changed)
+        self._focus_watcher.event_detected.connect(self._on_event_detected)
+
         # ── GUI timers (1 Hz ticks) ─────────────────────────────
         self._focus_timer = QTimer(self)
         self._focus_timer.setInterval(1000)
@@ -221,6 +233,11 @@ class SessionManager(QObject):
     def pipeline(self) -> CVPipelineThread | None:
         """Access the current CV pipeline (for signal wiring by the UI)."""
         return self._pipeline
+
+    @property
+    def focus_watcher(self) -> FocusWatcher:
+        """The window tracker (for alert wiring by the UI)."""
+        return self._focus_watcher
 
     @property
     def current_focus_elapsed_s(self) -> float:
@@ -475,6 +492,11 @@ class SessionManager(QObject):
         ):
             self.fatigue_rest_prompt.emit()
 
+    def _on_foreground_state_changed(self, state: ForegroundState) -> None:
+        """Pass the window tracker's verdict to the current pipeline."""
+        if self._pipeline is not None:
+            self._pipeline.set_foreground_state(state)
+
     def _on_face_lost(self) -> None:
         """Presence entered ABSENT — start the away countdown."""
         if self._state != SessionState.FOCUS:
@@ -486,6 +508,12 @@ class SessionManager(QObject):
     def _set_state(self, new_state: SessionState) -> None:
         old = self._state
         self._state = new_state
+        # The window tracker runs in FOCUS only.  Started before the
+        # state is announced, so the pipeline has the verdict first.
+        if new_state == SessionState.FOCUS:
+            self._focus_watcher.start()
+        else:
+            self._focus_watcher.stop()
         self.state_changed.emit(new_state.name)
         log.debug("State: %s → %s", old.name, new_state.name)
 

@@ -26,10 +26,19 @@
 #     asked to show and returns "Skip", since a real modal would block.
 #     The sound player is stubbed too (conftest.silent_sound_player).
 #
+#   • Foreground window: acuity.system.foreground.create_foreground is
+#     replaced by a provider that reports whatever window the test puts
+#     in front, and the session manager's FocusWatcher is given focus
+#     rules and a clock the test advances, so a 30 s stretch off focus
+#     work takes one real poll instead of 30 s.
+#
 # What it catches: PySide6 signal-wiring breaks between the pipeline
 # thread and the session manager, events that never reach the DB, and
 # pipeline signals connected again on each focus block (which would
-# log every event twice from the second block on).
+# log every event twice from the second block on).  For the window
+# tracker: polling outside FOCUS, window events that never reach the
+# DB or the alerts, a title leaking into the reason, and a window
+# episode raising a head-pose alert as well.
 # ─────────────────────────────────────────────────────────────────
 from __future__ import annotations
 
@@ -39,19 +48,28 @@ import numpy as np
 import pytest
 from PySide6.QtWidgets import QDialog
 
+import acuity.core.alert_manager as alert_manager
 import acuity.core.cv_pipeline as cv_pipeline
 import acuity.core.distraction_engine as distraction_engine
+import acuity.core.session_manager as session_manager
 import acuity.db.database as database
 from acuity.core.calibration import CalibrationRunner
 from acuity.core.face_mesh import FaceResult
+from acuity.core.focus_rules import FocusRule
+from acuity.core.focus_watcher import FocusWatcher
 from acuity.core.foreground_state import ForegroundState
 from acuity.core.pose_tracker import PoseResult
 from acuity.core.session_manager import SessionManager, SessionState
 from acuity.db import queries
-from acuity.system import camera
+from acuity.system import camera, foreground
+from acuity.system.foreground import ForegroundInfo, ForegroundProvider
 from acuity.ui import main_window
 from acuity.utils.config import ConfigManager
-from acuity.utils.constants import EVENT_DISTRACTION_POSE
+from acuity.utils.constants import (
+    ALERT_SOUND_ONLY,
+    EVENT_DISTRACTION_POSE,
+    EVENT_DISTRACTION_WINDOW,
+)
 
 _WAIT_MS = 10_000
 
@@ -61,6 +79,7 @@ class _Scene:
 
     def __init__(self) -> None:
         self.head_yaw = 0.0  # degrees from the screen; > 40 counts as turned away
+        self.present = True  # False: no face and no body, so the user is away
 
 
 class _SyntheticSource:
@@ -104,7 +123,7 @@ class _FakeFaceMesh:
             pitch=0.0,
             yaw=0.0,
             roll=0.0,
-            face_detected=True,
+            face_detected=self._scene.present,
             head_pitch=0.0,
             head_yaw=self._scene.head_yaw,
         )
@@ -114,8 +133,11 @@ class _FakeFaceMesh:
 
 
 class _FakePose:
+    def __init__(self, scene: _Scene) -> None:
+        self._scene = scene
+
     def process(self, frame) -> PoseResult:
-        return PoseResult(landmarks=None, pose_detected=True)
+        return PoseResult(landmarks=None, pose_detected=self._scene.present)
 
     def close(self) -> None:
         pass
@@ -135,7 +157,7 @@ def stubs(monkeypatch, qtbot):
 
     monkeypatch.setattr(camera, "open_source", open_source)
     monkeypatch.setattr(cv_pipeline, "FaceMeshAnalyzer", lambda: _FakeFaceMesh(scene))
-    monkeypatch.setattr(cv_pipeline, "PoseAnalyzer", _FakePose)
+    monkeypatch.setattr(cv_pipeline, "PoseAnalyzer", lambda: _FakePose(scene))
     monkeypatch.setattr(
         cv_pipeline, "CalibrationRunner", functools.partial(CalibrationRunner, duration_s=0.3)
     )
@@ -287,3 +309,164 @@ def test_review_dialog_follows_the_review_events_setting(
         ]
     else:
         assert _FakeReviewDialog.requests == []
+
+
+# ── Window tracker ──────────────────────────────────────────────
+
+_CODE = ForegroundInfo(app="code.exe", title="main.py - acuity")
+# A title that must never reach the database: only the app may.
+_BROWSER = ForegroundInfo(app="firefox.exe", title="Private chat with a friend")
+
+
+class _FakeForeground(ForegroundProvider):
+    """Reports the window the test puts in front, counting each poll."""
+
+    def __init__(self) -> None:
+        super().__init__(available=True, reason="fake")
+        self.window: ForegroundInfo | None = _CODE
+        self.polls = 0
+
+    def current(self) -> ForegroundInfo | None:
+        self.polls += 1
+        return self.window
+
+
+class _Clock:
+    """Wall-clock seconds the test moves by hand."""
+
+    def __init__(self) -> None:
+        self.now = 1_000_000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+@pytest.fixture()
+def desk(monkeypatch, stubs):
+    """The window tracker's view of the desk: what is in front, the clock.
+
+    The session manager gets a focus rule naming code.exe and the fake
+    clock; everything else about the watcher is the real one.
+    Yields (provider, clock).
+    """
+    provider = _FakeForeground()
+    clock = _Clock()
+    monkeypatch.setattr(foreground, "create_foreground", lambda: provider)
+    monkeypatch.setattr(
+        session_manager,
+        "FocusWatcher",
+        functools.partial(FocusWatcher, rules=[FocusRule("app", "code.exe")], clock=clock),
+    )
+    return provider, clock
+
+
+def _wander_off_until_logged(qtbot, provider, clock, logged: list[str], count: int) -> None:
+    """Bring the browser to the front for 31 s, until the count-th event."""
+    provider.window = _BROWSER
+    polls = provider.polls
+    qtbot.waitUntil(lambda: provider.polls > polls, timeout=_WAIT_MS)  # episode starts
+    clock.now += 31.0
+    qtbot.waitUntil(lambda: len(logged) >= count, timeout=_WAIT_MS)
+
+
+def test_a_stretch_off_focus_work_is_one_window_event(qtbot, desk, harness):
+    """Thirty seconds in a browser during focus is one Distraction_Window
+    row, named by the app and never by the window title, however long
+    the stretch goes on: one alert per episode, not one per poll."""
+    provider, clock = desk
+    sm, _, _, _, logged = harness
+
+    sm.start_session()
+    qtbot.waitUntil(lambda: sm.state == SessionState.FOCUS, timeout=_WAIT_MS)
+    _wander_off_until_logged(qtbot, provider, clock, logged, 1)
+
+    clock.now += 60.0  # still in the browser
+    polls = provider.polls
+    qtbot.waitUntil(lambda: provider.polls >= polls + 2, timeout=_WAIT_MS)
+
+    events = queries.get_events_for_session(sm.session_id)
+    assert [(e.event_type, e.reason) for e in events] == [(EVENT_DISTRACTION_WINDOW, "firefox.exe")]
+    assert len(logged) == 1
+
+
+def _assert_not_polling(qtbot, provider) -> None:
+    polls = provider.polls
+    qtbot.wait(1500)  # a running watcher would poll at least once
+    assert provider.polls == polls
+
+
+def _assert_polling(qtbot, provider) -> None:
+    polls = provider.polls
+    qtbot.waitUntil(lambda: provider.polls >= polls + 2, timeout=_WAIT_MS)
+
+
+def test_window_tracker_watches_only_during_focus(qtbot, desk, harness):
+    """The foreground window is only the user's business while they are
+    meant to be working: pause, absence and rest stop the polling, and
+    each return to focus starts it again."""
+    provider, _ = desk
+    sm, scene, _, _, _ = harness
+
+    sm.start_session()
+    qtbot.waitUntil(lambda: sm.state == SessionState.FOCUS, timeout=_WAIT_MS)
+    _assert_polling(qtbot, provider)
+
+    sm.pause()
+    _assert_not_polling(qtbot, provider)
+    sm.resume()
+    _assert_polling(qtbot, provider)
+
+    scene.present = False
+    qtbot.waitUntil(lambda: sm.state == SessionState.AWAY, timeout=_WAIT_MS)
+    _assert_not_polling(qtbot, provider)
+    scene.present = True
+    sm.continue_from_away()
+    qtbot.waitUntil(lambda: sm.state == SessionState.FOCUS, timeout=_WAIT_MS)
+    _assert_polling(qtbot, provider)
+
+    sm.request_rest()
+    _assert_not_polling(qtbot, provider)
+
+
+def test_a_window_episode_raises_no_head_pose_event(qtbot, desk, harness):
+    """Looking away at a browser is one distraction, so it is one alert:
+    the window tracker owns the episode and head pose stays quiet, even
+    though the head is turned for many times its threshold."""
+    provider, clock = desk
+    sm, scene, _, _, logged = harness
+
+    sm.start_session()
+    qtbot.waitUntil(lambda: sm.state == SessionState.FOCUS, timeout=_WAIT_MS)
+    provider.window = _BROWSER
+    polls = provider.polls
+    # The head turns once the watcher has seen the browser: within one
+    # poll in real use, but the test's head-pose threshold is shorter.
+    qtbot.waitUntil(lambda: provider.polls > polls, timeout=_WAIT_MS)
+    scene.head_yaw = 90.0
+    clock.now += 31.0
+    qtbot.waitUntil(lambda: len(logged) >= 1, timeout=_WAIT_MS)
+    qtbot.wait(1500)  # three times the 0.5 s head-pose threshold
+    scene.head_yaw = 0.0
+
+    events = queries.get_events_for_session(sm.session_id)
+    assert [e.event_type for e in events] == [EVENT_DISTRACTION_WINDOW]
+
+
+def test_a_window_event_alerts_like_any_other(qtbot, desk, silent_sound_player):
+    """A window distraction is a distraction: through the real MainWindow
+    it plays the distraction alert the user chose, as head pose does."""
+    provider, clock = desk
+    ConfigManager().set("alert_distraction", ALERT_SOUND_ONLY)
+    window = main_window.MainWindow()
+    qtbot.addWidget(window)
+    sm = window._session_mgr
+    logged: list[str] = []
+    sm.event_logged.connect(logged.append)
+
+    sm.start_session()
+    qtbot.waitUntil(lambda: sm.state == SessionState.FOCUS, timeout=_WAIT_MS)
+    _wander_off_until_logged(qtbot, provider, clock, logged, 1)
+    sm.end_session()
+
+    sounds = [c.args[0] for c in alert_manager.SoundPlayer.return_value.play.call_args_list]
+    assert sounds == ["distraction"]
