@@ -98,5 +98,7 @@ source_modules = [
     "acuity.core.distraction_engine",
     "acuity.core.foreground_state",
     "acuity.core.insights_metrics",
+    "acuity.core.focus_rules",
+    "acuity.core.window_engine",
 ]
 forbidden_modules = ["PySide6"]

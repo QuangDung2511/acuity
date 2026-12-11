@@ -28,6 +28,18 @@ HEAD_POSE_THRESHOLD_MIN_S = 10  # seconds
 HEAD_POSE_THRESHOLD_MAX_S = 300  # seconds
 HEAD_POSE_THRESHOLD_DEFAULT_S = 20  # seconds
 
+# ── Focus / Distraction — Foreground Window ────────────────────
+# How long the foreground window must stay off the user's focus rules
+# before a window-distraction alert, counting unfocused time only.
+# Default and range: unmeasured default, tune from labels.
+WINDOW_DISTRACTION_THRESHOLD_MIN_S = 10  # seconds
+WINDOW_DISTRACTION_THRESHOLD_MAX_S = 300  # seconds
+WINDOW_DISTRACTION_THRESHOLD_DEFAULT_S = 30  # seconds
+# A return to focus work must hold this long before the episode ends, so
+# a quick peek back does not reset it.  Unmeasured default, tune from
+# labels.
+WINDOW_RETURN_GRACE_S = 3  # seconds
+
 # ── Desk Writing Mode ──────────────────────────────────────────
 # When enabled, suppresses head-pose distraction (Trigger A) and
 # PRESENT_NO_FACE distraction timing so notebook / desk work
@@ -441,7 +453,7 @@ DB_FILENAME = "acuity.db"
 # Event type identifiers (Table Events → event_type column)
 EVENT_DISTRACTION_POSE = "Distraction_Pose"
 # Foreground window off the user's focus rules.  Fired by the window
-# engine (not built yet); alerts and Insights already handle it.
+# engine; alerts and Insights already handle it.
 EVENT_DISTRACTION_WINDOW = "Distraction_Window"
 EVENT_FATIGUE = "Fatigue"  # alert tier + contextual microsleep + sleep
 EVENT_FATIGUE_WARNING = "Fatigue_Warning"  # warning tier (no rest trigger)
