@@ -17,6 +17,8 @@
 #   Pipeline signals (frame_ready, calibration_progress, calibration_complete)
 #   are connected lazily in _on_state_changed when CALIBRATING is entered,
 #   because the pipeline object doesn't exist until SessionManager creates it.
+#   The focus watcher lives as long as SessionManager, so its events are
+#   routed to AlertManager once, here, as each pipeline's are per cycle.
 #
 # Event review (review_events setting, default off):
 #   When a rest starts, MainWindow opens EventReviewDialog for the block
@@ -206,6 +208,9 @@ class MainWindow(QMainWindow):
         sm.rest_auto_started.connect(self._on_rest_auto_started)
         # Rest countdown hit zero: announce it before the modal opens.
         sm.rest_timer_expired.connect(self._alert_mgr.announce_rest_end)
+
+        # Window distractions alert like pipeline events (see _wire_pipeline).
+        sm.focus_watcher.event_detected.connect(self._alert_mgr.handle_event)
 
         # State changes: update mode label + Skip Rest button + lazy
         # pipeline wiring.
