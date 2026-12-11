@@ -8,14 +8,13 @@ Acuity: a desktop app (PySide6) that watches the user through the webcam during 
 .venv\Scripts\python.exe -m pip install -e ".[dev]" -c constraints.txt   # once; pins in pyproject.toml comment
 pre-commit install                                     # once, venv active
 .venv\Scripts\acuity.exe                               # launch the app
-python -m pytest -q                                    # tests
-ruff check && ruff format --check && lint-imports      # lint and layering
-python tools/check_private_data.py                     # private-data guard
-python tools/check_headers.py                          # module headers
-python tools/check_plan_refs.py                        # no plan tickets/phases or predecessor spec tags
+python -m pytest -q tests/test_<name>.py              # one test file, while working
+pre-commit run --all-files                             # every check, as on commit: lint, layering, private data, headers, plan refs
+pre-commit run --all-files --hook-stage pre-push       # the same plus the test suite, as on push (~3 min: run it in the background)
+python -m pytest -q tests/test_alert_manager.py        # alert tests: kept out of the suite, QtMultimedia can hang
 ```
 
-CI (`.github/workflows/ci.yml`) runs the same checks on Windows, macOS and Ubuntu. Run Qt tests headless with `QT_QPA_PLATFORM=offscreen`. Integration tests that need the private video fixture (`tests/fixtures/private/`) skip themselves when it is absent.
+The hooks are the source of truth for what runs; CI (`.github/workflows/ci.yml`) runs the same checks on Windows, macOS and Ubuntu. Run Qt tests headless with `QT_QPA_PLATFORM=offscreen`. Integration tests that need the private video fixture (`tests/fixtures/private/`) skip themselves when it is absent.
 
 ## Architecture
 
