@@ -43,7 +43,6 @@ from acuity.core.focus_rules import FocusRule, classify
 from acuity.core.foreground_state import ForegroundState
 from acuity.core.window_engine import WindowDistractionEngine
 from acuity.system.foreground import ForegroundProvider
-from acuity.utils.constants import WINDOW_DISTRACTION_THRESHOLD_DEFAULT_S
 from acuity.utils.logger import get_logger
 
 log = get_logger(__name__)
@@ -65,8 +64,6 @@ class FocusWatcher(QObject):
         The foreground adapter to poll.
     rules : iterable of FocusRule
         The user's focus rules; none means the feature is off.
-    threshold_s : float
-        Unfocused seconds before an episode fires (the engine clamps it).
     clock : callable returning float
         Wall-clock seconds for the engine.
     parent : QObject or None
@@ -87,16 +84,15 @@ class FocusWatcher(QObject):
         provider: ForegroundProvider,
         *,
         rules: Iterable[FocusRule] = (),
-        threshold_s: float = WINDOW_DISTRACTION_THRESHOLD_DEFAULT_S,
         clock: Callable[[], float] = time.time,
         parent: QObject | None = None,
     ) -> None:
         super().__init__(parent)
         self._provider = provider
         self._rules = list(rules)
-        self._threshold_s = threshold_s
         self._clock = clock
-        self._engine = WindowDistractionEngine(threshold_s)
+        # Built by start(); _poll never runs before it.
+        self._engine: WindowDistractionEngine | None = None
         self._state: ForegroundState | None = None
 
         self._timer = QTimer(self)
@@ -107,7 +103,7 @@ class FocusWatcher(QObject):
         """Start polling with a fresh engine (no-op if already running)."""
         if self._timer.isActive():
             return
-        self._engine = WindowDistractionEngine(self._threshold_s)
+        self._engine = WindowDistractionEngine()
         self._state = None
         self._poll()
         self._timer.start()
@@ -117,6 +113,7 @@ class FocusWatcher(QObject):
         self._timer.stop()
 
     def _poll(self) -> None:
+        assert self._engine is not None, "FocusWatcher polled before start()"
         if self._provider.available:
             info = self._provider.current()
             state = classify(info, self._rules, own_app=_OWN_APP)

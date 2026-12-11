@@ -69,6 +69,7 @@ from acuity.utils.constants import (
     ALERT_SOUND_ONLY,
     EVENT_DISTRACTION_POSE,
     EVENT_DISTRACTION_WINDOW,
+    WINDOW_DISTRACTION_THRESHOLD_DEFAULT_S,
 )
 
 _WAIT_MS = 10_000
@@ -361,11 +362,11 @@ def desk(monkeypatch, stubs):
 
 
 def _wander_off_until_logged(qtbot, provider, clock, logged: list[str], count: int) -> None:
-    """Bring the browser to the front for 31 s, until the count-th event."""
+    """Bring the browser to the front past the threshold, until the count-th event."""
     provider.window = _BROWSER
     polls = provider.polls
     qtbot.waitUntil(lambda: provider.polls > polls, timeout=_WAIT_MS)  # episode starts
-    clock.now += 31.0
+    clock.now += WINDOW_DISTRACTION_THRESHOLD_DEFAULT_S + 1.0
     qtbot.waitUntil(lambda: len(logged) >= count, timeout=_WAIT_MS)
 
 
@@ -443,7 +444,7 @@ def test_a_window_episode_raises_no_head_pose_event(qtbot, desk, harness):
     # poll in real use, but the test's head-pose threshold is shorter.
     qtbot.waitUntil(lambda: provider.polls > polls, timeout=_WAIT_MS)
     scene.head_yaw = 90.0
-    clock.now += 31.0
+    clock.now += WINDOW_DISTRACTION_THRESHOLD_DEFAULT_S + 1.0
     qtbot.waitUntil(lambda: len(logged) >= 1, timeout=_WAIT_MS)
     qtbot.wait(1500)  # three times the 0.5 s head-pose threshold
     scene.head_yaw = 0.0
