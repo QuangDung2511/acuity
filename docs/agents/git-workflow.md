@@ -9,7 +9,7 @@
 3. **Push.** Run `git push -u origin <branch>`, naming the branch. The pre-push hook runs the test suite first. Done when the branch is on `origin`.
 4. **Open the PR** against `main`. Use the `pr` skill for the body. Done when the PR exists and CI is running.
 5. **Merge.** Once all three OS jobs are green, use **Rebase and merge**, then delete the branch. Rebase keeps each commit (rule 14 relies on separate import and cuts commits for review). Done when the commits are on `main` and the branch is gone.
-6. **Close the ticket.** Set its `Status:` line in `.scratch/` and record any follow-ups there. Done when the ticket file reflects the merge.
+6. **Close the ticket.** Set its `Status:` line in `.scratch/` to `done` (or `done (<what is still open>)`) and record any follow-ups there. Done when the ticket file reflects the merge.
 
 A red CI run means the ticket is still open. When the ticket's own change caused it, fix it with new commits on the same branch.
 
