@@ -1,12 +1,12 @@
 # Tests for timer module — using recorded footage instead of live camera.
 # ─────────────────────────────────────────────────────────────────
-# Three layers:
+# Two layers:
 #   1. Unit tests       — StructuredTimer + FluidTimer logic in
 #                         isolation (mock QTimer, no camera)
 #   2. Video playback   — feed test_full_session.mp4 through real
 #                         CV analyzers while timers run alongside
-#   3. Full integration — wire the CV pipeline + timer + engines
-#                         together and verify events + timing.
+# The threaded-pipeline test lives in test_timer_pipeline.py, outside
+# the pre-push suite.
 # ─────────────────────────────────────────────────────────────────
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from acuity.core.calibration import CalibrationResult, CalibrationRunner
+from acuity.core.calibration import CalibrationRunner
 from acuity.core.timer import FluidTimer, StructuredTimer
 from acuity.utils.constants import (
     FLUID_REST_DIVISOR,
@@ -719,116 +719,3 @@ class TestTimerWithVideoFootage:
             face_analyzer.close()
             pose_analyzer.close()
             cap.release()
-
-
-# ═══════════════════════════════════════════════════════════════
-#  FULL PIPELINE INTEGRATION — CVPipelineThread + timer
-# ═══════════════════════════════════════════════════════════════
-
-
-@pytest.mark.skipif(
-    not (_HAS_VIDEO and _HAS_MODELS),
-    reason="Requires test_full_session.mp4 and MediaPipe model files.",
-)
-class TestTimerWithCVPipeline:
-    """Wire CVPipelineThread to read from video (monkeypatched
-    CameraManager) and run a timer in parallel, verifying the
-    full orchestration.
-    """
-
-    def test_pipeline_calibration_with_structured_timer(self, qtbot):
-        """Start the real CVPipelineThread against video footage,
-        let calibration complete, and verify a StructuredTimer
-        can track the focus block in parallel.
-
-        Intent: integration proof that the threaded pipeline and
-        the GUI-thread timer co-exist without conflicts when
-        driven by recorded footage.
-        """
-        import cv2
-
-        from acuity.core.camera import CameraManager
-        from acuity.core.cv_pipeline import CVPipelineThread
-
-        video_cap = cv2.VideoCapture(str(_VIDEO_PATH))
-        assert video_cap.isOpened()
-
-        fps = video_cap.get(cv2.CAP_PROP_FPS) or 30.0
-        for _ in range(int(3 * fps)):
-            video_cap.read()
-
-        # ── Monkeypatch CameraManager → video file ─────────────
-        original_open = CameraManager.open
-        original_read = CameraManager.read_frame
-        original_release = CameraManager.release
-
-        def fake_open(self, device_index=0):
-            self._cap = video_cap
-            self._device_index = device_index
-            self._consecutive_failures = 0
-
-        def fake_read(self):
-            if self._cap is None:
-                return False, None
-            ret, frame = self._cap.read()
-            return (True, frame) if ret else (False, None)
-
-        def fake_release(self):
-            self._cap = None
-            self._device_index = -1
-            self._consecutive_failures = 0
-
-        CameraManager.open = fake_open
-        CameraManager.read_frame = fake_read
-        CameraManager.release = fake_release
-
-        # Track pipeline events.
-        calibration_results = []
-        events_detected = []
-
-        pipeline = CVPipelineThread(device_index=0)
-        pipeline.calibration_complete.connect(calibration_results.append)
-        pipeline.event_detected.connect(events_detected.append)
-
-        timer = StructuredTimer(focus_m=1)
-        tick_values = []
-        timer.tick.connect(tick_values.append)
-
-        try:
-            pipeline.start()
-
-            # Wait for calibration (up to 30s wall time).
-            qtbot.waitUntil(
-                lambda: len(calibration_results) > 0,
-                timeout=30_000,
-            )
-
-            # Calibration done — start the focus timer.
-            timer.start_focus()
-            assert timer.is_running
-
-            cal = calibration_results[0]
-            assert isinstance(cal, CalibrationResult)
-            assert cal.baseline_ear > 0.0
-
-            # Let tracking run briefly.
-            time.sleep(2)
-
-            # Timer should have been ticking.
-            assert timer.elapsed_s > 0.0
-
-            # Stop everything.
-            pipeline.stop()
-            pipeline.wait(5000)
-            timer.stop()
-
-            assert not timer.is_running
-
-        finally:
-            CameraManager.open = original_open
-            CameraManager.read_frame = original_read
-            CameraManager.release = original_release
-            timer.stop()
-            pipeline.stop()
-            pipeline.wait(5000)
-            video_cap.release()
