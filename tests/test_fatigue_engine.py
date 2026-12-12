@@ -2,13 +2,11 @@
 # ─────────────────────────────────────────────────────────────────
 # Two layers:
 #   1. Unit tests   — synthetic FaceResult, mock time
-#   2. Integration  — real video (test_full_session.mp4) +
-#                     FaceMeshAnalyzer (skipped if fixture/model
-#                     missing)
+#   2. Integration  — the private video + FaceMeshAnalyzer
+#                     (skipped when the video is absent)
 # ─────────────────────────────────────────────────────────────────
 from __future__ import annotations
 
-from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -55,15 +53,6 @@ from acuity.utils.constants import (
     YAWN_MAR_MIN,
     YAWN_MIN_DURATION_S,
 )
-
-# ── Paths ───────────────────────────────────────────────────────
-_PROJECT_ROOT = Path(__file__).resolve().parents[1]
-_VIDEO_PATH = _PROJECT_ROOT / "tests" / "fixtures" / "private" / "test_full_session.mp4"
-_FACE_MODEL = _PROJECT_ROOT / "assets" / "models" / "face_landmarker.task"
-
-_HAS_VIDEO = _VIDEO_PATH.exists()
-_HAS_MODELS = _FACE_MODEL.exists()
-
 
 # ── Helpers ─────────────────────────────────────────────────────
 
@@ -1334,10 +1323,6 @@ class TestReprString:
 # ═══════════════════════════════════════════════════════════════
 
 
-@pytest.mark.skipif(
-    not (_HAS_VIDEO and _HAS_MODELS),
-    reason="Requires tests/fixtures/private/test_full_session.mp4 (private) and the face model.",
-)
 class TestFatigueEngineIntegration:
     """Run FatigueEngine against the recorded test video.
 
@@ -1355,7 +1340,7 @@ class TestFatigueEngineIntegration:
      130s – 145s  │ Segment 11 — Return / re-calibration
     """
 
-    def test_microsleep_detected_in_fatigue_segment(self):
+    def test_microsleep_detected_in_fatigue_segment(self, private_video):
         """Feed segment 1 to calibrate, then feed segment 8 (eyes
         closed / heavy slow blinks) through the engine and verify
         that at least one micro-sleep event fires.
@@ -1369,8 +1354,8 @@ class TestFatigueEngineIntegration:
         from acuity.core.calibration import CalibrationRunner
         from acuity.core.face_mesh import FaceMeshAnalyzer
 
-        cap = cv2.VideoCapture(str(_VIDEO_PATH))
-        assert cap.isOpened(), f"Cannot open test video: {_VIDEO_PATH}"
+        cap = cv2.VideoCapture(str(private_video))
+        assert cap.isOpened(), f"Cannot open test video: {private_video}"
 
         fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
         frame_duration = 1.0 / fps
@@ -1491,7 +1476,7 @@ class TestFatigueEngineIntegration:
             face_analyzer.close()
             cap.release()
 
-    def test_no_fatigue_during_calibration_segment(self):
+    def test_no_fatigue_during_calibration_segment(self, private_video):
         """Segment 1 (sitting straight, eyes open) must NOT produce
         any micro-sleep events (intent: normal awake state = no
         false positives)."""
@@ -1499,8 +1484,8 @@ class TestFatigueEngineIntegration:
 
         from acuity.core.face_mesh import FaceMeshAnalyzer
 
-        cap = cv2.VideoCapture(str(_VIDEO_PATH))
-        assert cap.isOpened(), f"Cannot open test video: {_VIDEO_PATH}"
+        cap = cv2.VideoCapture(str(private_video))
+        assert cap.isOpened(), f"Cannot open test video: {private_video}"
 
         fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
         frame_duration = 1.0 / fps

@@ -3,7 +3,7 @@
 # Two layers:
 #   1. Unit tests       — StructuredTimer + FluidTimer logic in
 #                         isolation (mock QTimer, no camera)
-#   2. Video playback   — feed test_full_session.mp4 through real
+#   2. Video playback   — feed the private video through real
 #                         CV analyzers while timers run alongside
 # The threaded-pipeline test lives in test_timer_pipeline.py, outside
 # the pre-push suite.
@@ -11,7 +11,6 @@
 from __future__ import annotations
 
 import time
-from pathlib import Path
 
 import pytest
 
@@ -22,16 +21,6 @@ from acuity.utils.constants import (
     REST_TYPE_LONG,
     REST_TYPE_SHORT,
 )
-
-# ── Paths ───────────────────────────────────────────────────────
-_PROJECT_ROOT = Path(__file__).resolve().parents[1]
-_VIDEO_PATH = _PROJECT_ROOT / "tests" / "fixtures" / "private" / "test_full_session.mp4"
-_FACE_MODEL = _PROJECT_ROOT / "assets" / "models" / "face_landmarker.task"
-_POSE_MODEL = _PROJECT_ROOT / "assets" / "models" / "pose_landmarker.task"
-
-_HAS_VIDEO = _VIDEO_PATH.exists()
-_HAS_MODELS = _FACE_MODEL.exists() and _POSE_MODEL.exists()
-
 
 # ═══════════════════════════════════════════════════════════════
 #  UNIT TESTS — StructuredTimer logic (no camera, no models)
@@ -329,10 +318,6 @@ class TestFluidTimerUnit:
 # ═══════════════════════════════════════════════════════════════
 
 
-@pytest.mark.skipif(
-    not (_HAS_VIDEO and _HAS_MODELS),
-    reason="Requires test_full_session.mp4 and MediaPipe model files.",
-)
 class TestTimerWithVideoFootage:
     """Feed recorded footage through the real CV analyzers alongside
     running timers — verifies the full pipeline works without a live
@@ -342,7 +327,7 @@ class TestTimerWithVideoFootage:
     exercise the timer ↔ engine interaction end-to-end.
     """
 
-    def test_structured_timer_with_video_calibration(self, qtbot):
+    def test_structured_timer_with_video_calibration(self, qtbot, private_video):
         """Run calibration from video footage while a StructuredTimer
         counts down, then verify baselines are plausible and the
         timer tracks elapsed time correctly.
@@ -355,8 +340,8 @@ class TestTimerWithVideoFootage:
         from acuity.core.face_mesh import FaceMeshAnalyzer
         from acuity.core.pose_tracker import PoseAnalyzer
 
-        cap = cv2.VideoCapture(str(_VIDEO_PATH))
-        assert cap.isOpened(), f"Cannot open test video: {_VIDEO_PATH}"
+        cap = cv2.VideoCapture(str(private_video))
+        assert cap.isOpened(), f"Cannot open test video: {private_video}"
 
         fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
 
@@ -410,7 +395,7 @@ class TestTimerWithVideoFootage:
             pose_analyzer.close()
             cap.release()
 
-    def test_fluid_timer_with_video_tracking(self, qtbot):
+    def test_fluid_timer_with_video_tracking(self, qtbot, private_video):
         """Start a FluidTimer, feed video frames through face mesh +
         pose tracker, then finish and verify rest calculation.
 
@@ -422,8 +407,8 @@ class TestTimerWithVideoFootage:
         from acuity.core.face_mesh import FaceMeshAnalyzer
         from acuity.core.pose_tracker import PoseAnalyzer
 
-        cap = cv2.VideoCapture(str(_VIDEO_PATH))
-        assert cap.isOpened(), f"Cannot open test video: {_VIDEO_PATH}"
+        cap = cv2.VideoCapture(str(private_video))
+        assert cap.isOpened(), f"Cannot open test video: {private_video}"
 
         fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
 
@@ -479,7 +464,7 @@ class TestTimerWithVideoFootage:
             pose_analyzer.close()
             cap.release()
 
-    def test_structured_pomodoro_cycle_with_video(self, qtbot):
+    def test_structured_pomodoro_cycle_with_video(self, qtbot, private_video):
         """Simulate a complete Pomodoro cycle (block complete → rest
         type check) while video provides the CV context.
 
@@ -492,8 +477,8 @@ class TestTimerWithVideoFootage:
         from acuity.core.pose_tracker import PoseAnalyzer
         from acuity.core.presence import PresenceState, determine_presence
 
-        cap = cv2.VideoCapture(str(_VIDEO_PATH))
-        assert cap.isOpened(), f"Cannot open test video: {_VIDEO_PATH}"
+        cap = cv2.VideoCapture(str(private_video))
+        assert cap.isOpened(), f"Cannot open test video: {private_video}"
 
         fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
 
@@ -559,7 +544,7 @@ class TestTimerWithVideoFootage:
             pose_analyzer.close()
             cap.release()
 
-    def test_pause_resume_during_video_playback(self, qtbot):
+    def test_pause_resume_during_video_playback(self, qtbot, private_video):
         """Pause the timer while continuing to read video frames, then
         resume — verify paused time is excluded from elapsed.
 
@@ -572,7 +557,7 @@ class TestTimerWithVideoFootage:
         from acuity.core.face_mesh import FaceMeshAnalyzer
         from acuity.core.pose_tracker import PoseAnalyzer
 
-        cap = cv2.VideoCapture(str(_VIDEO_PATH))
+        cap = cv2.VideoCapture(str(private_video))
         assert cap.isOpened()
 
         fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
@@ -631,7 +616,7 @@ class TestTimerWithVideoFootage:
             pose_analyzer.close()
             cap.release()
 
-    def test_video_driven_distraction_detection(self, qtbot):
+    def test_video_driven_distraction_detection(self, qtbot, private_video):
         """Feed video frames through the distraction engine while a
         timer is running — verify the pipeline detects presence and
         the timer operates independently.
@@ -647,7 +632,7 @@ class TestTimerWithVideoFootage:
         from acuity.core.pose_tracker import PoseAnalyzer
         from acuity.core.presence import determine_presence
 
-        cap = cv2.VideoCapture(str(_VIDEO_PATH))
+        cap = cv2.VideoCapture(str(private_video))
         assert cap.isOpened()
 
         fps = cap.get(cv2.CAP_PROP_FPS) or 30.0

@@ -2,7 +2,7 @@
 # ─────────────────────────────────────────────────────────────────
 # Two layers:
 #   1. Unit tests   — mock CV pipeline + DB, test state machine
-#   2. Integration  — real video file (test_full_session.mp4) fed
+#   2. Integration  — the private video (private_video fixture) fed
 #                     through the full pipeline instead of live camera.
 #                     Self-skips without the private fixture; the
 #                     CI-safe counterpart is tests/test_session_e2e.py.
@@ -10,7 +10,6 @@
 from __future__ import annotations
 
 import time
-from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -28,16 +27,6 @@ from acuity.utils.constants import (
     SESSION_MODE_FLUID,
     SESSION_MODE_STRUCTURED,
 )
-
-# ── Paths ───────────────────────────────────────────────────────
-_PROJECT_ROOT = Path(__file__).resolve().parents[1]
-_VIDEO_PATH = _PROJECT_ROOT / "tests" / "fixtures" / "private" / "test_full_session.mp4"
-_FACE_MODEL = _PROJECT_ROOT / "assets" / "models" / "face_landmarker.task"
-_POSE_MODEL = _PROJECT_ROOT / "assets" / "models" / "pose_landmarker.task"
-
-_HAS_VIDEO = _VIDEO_PATH.exists()
-_HAS_MODELS = _FACE_MODEL.exists() and _POSE_MODEL.exists()
-
 
 # ── Helpers ─────────────────────────────────────────────────────
 
@@ -887,19 +876,15 @@ class TestSleepInhibit:
 # ═══════════════════════════════════════════════════════════════
 
 
-@pytest.mark.skipif(
-    not (_HAS_VIDEO and _HAS_MODELS),
-    reason="Requires test_full_session.mp4 and MediaPipe model files.",
-)
 class TestSessionManagerIntegration:
     """Run a short session lifecycle against recorded video footage.
 
-    Instead of a live camera, we feed test_full_session.mp4 through
+    Instead of a live camera, we feed the private video through
     the real CV pipeline by monkeypatching CameraManager to read
     from the video file.
     """
 
-    def test_full_lifecycle_with_video(self, qtbot, tmp_path):
+    def test_full_lifecycle_with_video(self, qtbot, tmp_path, private_video):
         """Feed recorded footage through the real pipeline and verify
         the session manager transitions through a complete lifecycle:
         IDLE → CALIBRATING → FOCUS → (events detected) → ENDED.
@@ -917,8 +902,8 @@ class TestSessionManagerIntegration:
         test_db = DatabaseManager()
         test_db.connect()
 
-        video_cap = cv2.VideoCapture(str(_VIDEO_PATH))
-        assert video_cap.isOpened(), f"Cannot open {_VIDEO_PATH}"
+        video_cap = cv2.VideoCapture(str(private_video))
+        assert video_cap.isOpened(), f"Cannot open {private_video}"
 
         # Skip 3s pre-roll (matches test_calibration.py convention).
         fps = video_cap.get(cv2.CAP_PROP_FPS) or 30.0

@@ -15,6 +15,12 @@
 # Only ignored files count, so editing source files while the suite
 # runs in the background does not trip it.
 #
+# The private video fixture is named here and nowhere else: a test that
+# needs it takes the private_video fixture, which skips the test when
+# the file is absent (always, in CI).  A skip marker kept apart from
+# the test it guards can drift away from it and turn CI red;
+# test_private_video_fixture.py keeps the name in this file.
+#
 # Thread: GUI (pytest's main thread).
 # ─────────────────────────────────────────────────────────────────
 from __future__ import annotations
@@ -28,6 +34,7 @@ import pytest
 from PySide6.QtCore import QSettings
 
 _REPO = Path(__file__).resolve().parents[1]
+_PRIVATE_VIDEO = _REPO / "tests" / "fixtures" / "private" / "test_full_session.mp4"
 # Ignored folders that legitimately change during a run, or that tests
 # never touch but a developer may edit meanwhile (.scratch tickets).
 _UNWATCHED_DIRS = {
@@ -118,3 +125,11 @@ def settings_dir(tmp_path):
     folder = tmp_path / "settings"
     QSettings.setPath(QSettings.Format.IniFormat, QSettings.Scope.UserScope, str(folder))
     return folder
+
+
+@pytest.fixture()
+def private_video() -> Path:
+    """The private recorded session; skips the test when it is absent."""
+    if not _PRIVATE_VIDEO.exists():
+        pytest.skip("needs the private video fixture (tests/fixtures/private/)")
+    return _PRIVATE_VIDEO
