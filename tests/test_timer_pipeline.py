@@ -10,38 +10,22 @@
 from __future__ import annotations
 
 import time
-from pathlib import Path
-
-import pytest
 
 from acuity.core.calibration import CalibrationResult
 from acuity.core.timer import StructuredTimer
-
-_PROJECT_ROOT = Path(__file__).resolve().parents[1]
-_VIDEO_PATH = _PROJECT_ROOT / "tests" / "fixtures" / "private" / "test_full_session.mp4"
-_FACE_MODEL = _PROJECT_ROOT / "assets" / "models" / "face_landmarker.task"
-_POSE_MODEL = _PROJECT_ROOT / "assets" / "models" / "pose_landmarker.task"
-
-_HAS_VIDEO = _VIDEO_PATH.exists()
-_HAS_MODELS = _FACE_MODEL.exists() and _POSE_MODEL.exists()
-
 
 # ═══════════════════════════════════════════════════════════════
 #  FULL PIPELINE INTEGRATION — CVPipelineThread + timer
 # ═══════════════════════════════════════════════════════════════
 
 
-@pytest.mark.skipif(
-    not (_HAS_VIDEO and _HAS_MODELS),
-    reason="Requires test_full_session.mp4 and MediaPipe model files.",
-)
 class TestTimerWithCVPipeline:
     """Wire CVPipelineThread to read from video (monkeypatched
     CameraManager) and run a timer in parallel, verifying the
     full orchestration.
     """
 
-    def test_pipeline_calibration_with_structured_timer(self, qtbot):
+    def test_pipeline_calibration_with_structured_timer(self, qtbot, private_video):
         """Start the real CVPipelineThread against video footage,
         let calibration complete, and verify a StructuredTimer
         can track the focus block in parallel.
@@ -55,7 +39,7 @@ class TestTimerWithCVPipeline:
         from acuity.core.camera import CameraManager
         from acuity.core.cv_pipeline import CVPipelineThread
 
-        video_cap = cv2.VideoCapture(str(_VIDEO_PATH))
+        video_cap = cv2.VideoCapture(str(private_video))
         assert video_cap.isOpened()
 
         fps = video_cap.get(cv2.CAP_PROP_FPS) or 30.0

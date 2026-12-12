@@ -2,28 +2,18 @@
 # ─────────────────────────────────────────────────────────────────
 # Two layers:
 #   1. Unit tests   — synthetic FaceResult, no models
-#   2. Integration  — real video + MediaPipe models (skipped if
-#                     fixtures/models are missing)
+#   2. Integration  — real video + MediaPipe models (skipped when
+#                     the private video is absent)
 # ─────────────────────────────────────────────────────────────────
 from __future__ import annotations
 
 import math
-from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
 from acuity.core.calibration import _MIN_SAMPLES, CalibrationResult, CalibrationRunner
 from acuity.core.face_mesh import FaceResult
-
-# ── Paths ───────────────────────────────────────────────────────
-_PROJECT_ROOT = Path(__file__).resolve().parents[1]
-_VIDEO_PATH = _PROJECT_ROOT / "tests" / "fixtures" / "private" / "test_full_session.mp4"
-_FACE_MODEL = _PROJECT_ROOT / "assets" / "models" / "face_landmarker.task"
-
-_HAS_VIDEO = _VIDEO_PATH.exists()
-_HAS_MODELS = _FACE_MODEL.exists()
-
 
 # ── Helpers ─────────────────────────────────────────────────────
 
@@ -287,15 +277,11 @@ class TestCalibrationRunnerUnit:
 # ═══════════════════════════════════════════════════════════════
 
 
-@pytest.mark.skipif(
-    not (_HAS_VIDEO and _HAS_MODELS),
-    reason="Requires tests/fixtures/private/test_full_session.mp4 (private) and the face model.",
-)
 class TestCalibrationIntegration:
     """Run CalibrationRunner against the calibration segment of the
     recorded test video (segment 1: 3s–18s, user sitting straight)."""
 
-    def test_calibration_from_video(self):
+    def test_calibration_from_video(self, private_video):
         """Feed real frames from the calibration segment through
         FaceMeshAnalyzer → CalibrationRunner and verify
         that baselines are physiologically plausible."""
@@ -303,8 +289,8 @@ class TestCalibrationIntegration:
 
         from acuity.core.face_mesh import FaceMeshAnalyzer
 
-        cap = cv2.VideoCapture(str(_VIDEO_PATH))
-        assert cap.isOpened(), f"Cannot open test video: {_VIDEO_PATH}"
+        cap = cv2.VideoCapture(str(private_video))
+        assert cap.isOpened(), f"Cannot open test video: {private_video}"
 
         fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
 

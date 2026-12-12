@@ -34,16 +34,6 @@ from acuity.utils.constants import (
     EVENT_FATIGUE_WARNING,
 )
 
-# ── Paths ───────────────────────────────────────────────────────
-_PROJECT_ROOT = Path(__file__).resolve().parents[1]
-_VIDEO_PATH = _PROJECT_ROOT / "tests" / "fixtures" / "private" / "test_full_session.mp4"
-_FACE_MODEL = _PROJECT_ROOT / "assets" / "models" / "face_landmarker.task"
-_POSE_MODEL = _PROJECT_ROOT / "assets" / "models" / "pose_landmarker.task"
-
-_HAS_VIDEO = _VIDEO_PATH.exists()
-_HAS_MODELS = _FACE_MODEL.exists() and _POSE_MODEL.exists()
-
-
 # ── Helpers ─────────────────────────────────────────────────────
 
 
@@ -481,10 +471,6 @@ class TestAlertManagerAllEventTypes:
 # ═══════════════════════════════════════════════════════════════
 
 
-@pytest.mark.skipif(
-    not (_HAS_VIDEO and _HAS_MODELS),
-    reason="Requires test_full_session.mp4 and MediaPipe model files.",
-)
 class TestAlertManagerWithVideoFootage:
     """Feed recorded footage through real CV analyzers, trigger
     engine events, and verify AlertManager dispatches correctly.
@@ -492,7 +478,7 @@ class TestAlertManagerWithVideoFootage:
     No live camera is used — CameraManager reads from video.
     """
 
-    def test_distraction_events_from_video(self, qtbot, mock_config):
+    def test_distraction_events_from_video(self, qtbot, mock_config, private_video):
         """Feed video through face mesh + distraction engine with a
         low threshold, then verify AlertManager handles the resulting
         events correctly with the configured alert mode.
@@ -508,8 +494,8 @@ class TestAlertManagerWithVideoFootage:
         from acuity.core.pose_tracker import PoseAnalyzer
         from acuity.core.presence import determine_presence
 
-        cap = cv2.VideoCapture(str(_VIDEO_PATH))
-        assert cap.isOpened(), f"Cannot open test video: {_VIDEO_PATH}"
+        cap = cv2.VideoCapture(str(private_video))
+        assert cap.isOpened(), f"Cannot open test video: {private_video}"
 
         fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
 
@@ -589,7 +575,7 @@ class TestAlertManagerWithVideoFootage:
             pose_analyzer.close()
             cap.release()
 
-    def test_fatigue_events_from_video(self, qtbot, mock_config):
+    def test_fatigue_events_from_video(self, qtbot, mock_config, private_video):
         """Feed video through face mesh + fatigue engine, then verify
         AlertManager dispatches notification + sound for fatigue events.
 
@@ -604,7 +590,7 @@ class TestAlertManagerWithVideoFootage:
         from acuity.core.pose_tracker import PoseAnalyzer
         from acuity.core.presence import determine_presence
 
-        cap = cv2.VideoCapture(str(_VIDEO_PATH))
+        cap = cv2.VideoCapture(str(private_video))
         assert cap.isOpened()
 
         fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
@@ -680,7 +666,7 @@ class TestAlertManagerWithVideoFootage:
             pose_analyzer.close()
             cap.release()
 
-    def test_mixed_events_from_full_pipeline(self, qtbot, mock_config):
+    def test_mixed_events_from_full_pipeline(self, qtbot, mock_config, private_video):
         """Run both engines against video footage simultaneously,
         collect all events, then verify AlertManager routes each event
         to the correct dispatch path.
@@ -697,7 +683,7 @@ class TestAlertManagerWithVideoFootage:
         from acuity.core.pose_tracker import PoseAnalyzer
         from acuity.core.presence import determine_presence
 
-        cap = cv2.VideoCapture(str(_VIDEO_PATH))
+        cap = cv2.VideoCapture(str(private_video))
         assert cap.isOpened()
 
         fps = cap.get(cv2.CAP_PROP_FPS) or 30.0

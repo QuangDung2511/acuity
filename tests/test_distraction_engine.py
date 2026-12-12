@@ -2,12 +2,11 @@
 # ─────────────────────────────────────────────────────────────────
 # Two layers:
 #   1. Unit tests   — synthetic FaceResult, mock time
-#   2. Integration  — real video + FaceMeshAnalyzer (skipped if
-#                     fixtures/models are missing)
+#   2. Integration  — real video + FaceMeshAnalyzer (skipped when
+#                     the private video is absent)
 # ─────────────────────────────────────────────────────────────────
 from __future__ import annotations
 
-from pathlib import Path
 from unittest.mock import patch
 
 import numpy as np
@@ -28,15 +27,6 @@ from acuity.utils.constants import (
     HEAD_POSE_THRESHOLD_MAX_S,
     HEAD_POSE_THRESHOLD_MIN_S,
 )
-
-# ── Paths ───────────────────────────────────────────────────────
-_PROJECT_ROOT = Path(__file__).resolve().parents[1]
-_VIDEO_PATH = _PROJECT_ROOT / "tests" / "fixtures" / "private" / "test_full_session.mp4"
-_FACE_MODEL = _PROJECT_ROOT / "assets" / "models" / "face_landmarker.task"
-
-_HAS_VIDEO = _VIDEO_PATH.exists()
-_HAS_MODELS = _FACE_MODEL.exists()
-
 
 # ── Helpers ─────────────────────────────────────────────────────
 
@@ -1013,10 +1003,6 @@ class TestForegroundFusion:
 # ═══════════════════════════════════════════════════════════════
 
 
-@pytest.mark.skipif(
-    not (_HAS_VIDEO and _HAS_MODELS),
-    reason="Requires test_full_session.mp4 and face_landmarker.task model.",
-)
 class TestDistractionEngineIntegration:
     """Run DistractionEngine against the recorded test video.
 
@@ -1028,7 +1014,7 @@ class TestDistractionEngineIntegration:
      56s – 64s  │ Segment 5 — Recovery
     """
 
-    def test_head_pose_distraction_from_video(self):
+    def test_head_pose_distraction_from_video(self, private_video):
         """Feed calibration frames (segment 1) to establish baselines,
         then feed segment 3 (sustained looking down) through the engine
         and verify that a Distraction_Pose event fires.
@@ -1042,8 +1028,8 @@ class TestDistractionEngineIntegration:
         from acuity.core.calibration import CalibrationRunner
         from acuity.core.face_mesh import FaceMeshAnalyzer
 
-        cap = cv2.VideoCapture(str(_VIDEO_PATH))
-        assert cap.isOpened(), f"Cannot open test video: {_VIDEO_PATH}"
+        cap = cv2.VideoCapture(str(private_video))
+        assert cap.isOpened(), f"Cannot open test video: {private_video}"
 
         fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
         frame_duration = 1.0 / fps
