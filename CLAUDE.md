@@ -12,6 +12,7 @@ python -m pytest -q tests/test_<name>.py              # one test file, while wor
 pre-commit run --all-files                             # every check, as on commit: lint, layering, private data, headers, plan refs
 pre-commit run --all-files --hook-stage pre-push       # the same plus the test suite, as on push (~3 min: run it in the background)
 python -m pytest -q tests/test_alert_manager.py        # alert tests: kept out of the suite, QtMultimedia can hang
+python -m pytest -q tests/test_timer_pipeline.py       # threaded-pipeline test: kept out of pre-push, can crash a full run; run after cv_pipeline changes
 ```
 
 The hooks are the source of truth for what runs; CI (`.github/workflows/ci.yml`) runs the same checks on Windows, macOS and Ubuntu. Run Qt tests headless with `QT_QPA_PLATFORM=offscreen`. Integration tests that need the private video fixture (`tests/fixtures/private/`) skip themselves when it is absent.
