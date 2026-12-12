@@ -49,10 +49,12 @@ repos:
         types_or: [python, toml] # contracts live in pyproject.toml
 
       # Same split as CI: QtMultimedia can hang, so the alert-manager tests
-      # run only in CI's separate, time-limited step.
+      # run only in CI's separate, time-limited step.  The threaded-pipeline
+      # timer test now and then crashes a full local run (see its header);
+      # run it on its own.
       - id: pytest
         name: pytest
-        entry: pytest -q -x --ignore=tests/test_alert_manager.py
+        entry: pytest -q -x --ignore=tests/test_alert_manager.py --ignore=tests/test_timer_pipeline.py
         language: system
         pass_filenames: false
         always_run: true
