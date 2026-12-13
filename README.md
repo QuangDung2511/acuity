@@ -2,13 +2,29 @@
 
 A desktop focus companion that watches you through your webcam during focus sessions and tells you when you show signs of fatigue or drift away from your work.
 
-> **Status: pre-release.** The code is being ported from a private prototype. Nothing below is installable yet.
+> **Status: early release.** Windows only for now; macOS and Linux builds come later.
 
 ## What it does
 
 - **Fatigue:** warns on signs of tiredness (eyelid closure over time, slow blinks, yawning), and alerts on sleep or a microsleep.
 - **Distraction:** notices when you turn away from the screen for a sustained period, or switch to an app or site you haven't marked as focus work.
 - **Sessions:** structured focus/rest cycles, a short calibration at the start of each focus block, and an Insights tab comparing events per focus hour.
+
+## Download and install (Windows)
+
+1. Download `Acuity-<version>-windows-x64.zip` from the [Releases page](https://github.com/QuangDung2511/acuity/releases/latest).
+2. Unzip it anywhere you can write to, for example your Downloads or Documents folder. Keep the `Acuity` folder together: `Acuity.exe` needs the `_internal` folder next to it.
+3. Run `Acuity\Acuity.exe`.
+
+There is no installer. To uninstall, delete the `Acuity` folder, and the data folder described under Privacy if you want your history gone too.
+
+### "Windows protected your PC"
+
+The first time you run it, Windows SmartScreen will probably show a blue **"Windows protected your PC"** box. That is because the build is **not code-signed**: signing certificates cost money every year, and SmartScreen warns about any unsigned app that few people have downloaded yet. It is not a virus detection.
+
+To run it anyway, click **More info**, then **Run anyway**. Windows remembers the choice for that copy.
+
+If you would rather not trust a prebuilt binary, the source is all here: install Python 3.13 and run it from a checkout (see [CONTRIBUTING.md](CONTRIBUTING.md)).
 
 ## Privacy
 
