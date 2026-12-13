@@ -1,11 +1,9 @@
 # Tests for the CV pipeline thread running beside a timer, on recorded footage.
 # ─────────────────────────────────────────────────────────────────
-# Kept out of the pre-push suite: in a full local run this test
-# crashes the process now and then with a native access violation
-# while MediaPipe runs on the pipeline thread; on its own it passes.
-# Run it by itself:  python -m pytest -q tests/test_timer_pipeline.py
-# The cause is open (deferred-cleanups ticket).  CI has no private
-# video, so there it always skips.
+# The only test that runs the real CVPipelineThread for long inside a
+# Qt event loop, so it is where leftovers from earlier tests used to
+# crash a full run (see conftest.py, qt_leftovers_flushed).  CI has no
+# private video, so there it always skips.
 # ─────────────────────────────────────────────────────────────────
 from __future__ import annotations
 
