@@ -185,8 +185,7 @@ class SessionManager(QObject):
             app.aboutToQuit.connect(self._release_sleep)
 
         # ── Window tracker ──────────────────────────────────────
-        # No rules yet, so every verdict is UNKNOWN and the feature is
-        # off until Settings supplies them.
+        # It reads its rules and threshold from Settings at each start.
         self._focus_watcher = FocusWatcher(foreground.create_foreground(), parent=self)
         self._focus_watcher.foreground_state_changed.connect(self._on_foreground_state_changed)
         self._focus_watcher.event_detected.connect(self._on_event_detected)

@@ -8,6 +8,7 @@
 # ─────────────────────────────────────────────────────────────────
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -40,7 +41,11 @@ from acuity.utils.constants import (
     STRUCTURED_REST_DEFAULT_M,
     # Timer defaults
     STRUCTURED_WORK_DEFAULT_M,
+    WINDOW_DISTRACTION_THRESHOLD_DEFAULT_S,
 )
+from acuity.utils.logger import get_logger
+
+log = get_logger(__name__)
 
 
 class ConfigManager:
@@ -52,6 +57,7 @@ class ConfigManager:
         timer/        – Pomodoro / Fluid timer parameters
         camera/       – selected camera device index
         insights/     – focus-goal hours, etc.
+        focus/        – window tracking: on/off, rules, title logging
         audio/        – custom audio file paths per alert type
     """
 
@@ -61,6 +67,10 @@ class ConfigManager:
         # Thresholds (seconds)
         "head_pose_threshold": ("thresholds/head_pose_s", HEAD_POSE_THRESHOLD_DEFAULT_S),
         "face_lost_threshold": ("thresholds/face_lost_s", FACE_LOST_THRESHOLD_DEFAULT_S),
+        "window_distraction_threshold": (
+            "thresholds/window_distraction_s",
+            WINDOW_DISTRACTION_THRESHOLD_DEFAULT_S,
+        ),
         # Feature toggles
         "desk_writing_mode": ("features/desk_writing_mode", DESK_WRITING_MODE_DEFAULT),
         # Alert modes
@@ -70,6 +80,12 @@ class ConfigManager:
         # Event review: ask the user to rate each alert at rest and session
         # end, so Insights can show each detector's precision on them.
         "review_events": ("alerts/review_events", False),
+        # Window tracking.  Rules are a JSON list of {"kind", "pattern"}
+        # (read with get_json).  Window titles stay out of the log
+        # unless the user turns title logging on.
+        "focus_windows_enabled": ("focus/enabled", False),
+        "focus_rules": ("focus/rules", "[]"),
+        "log_window_titles": ("focus/log_window_titles", False),
         # Timer
         "session_mode": ("timer/session_mode", SESSION_MODE_DEFAULT),
         "structured_work_min": ("timer/structured_work_min", STRUCTURED_WORK_DEFAULT_M),
@@ -160,6 +176,21 @@ class ConfigManager:
             return val.lower() in ("true", "1", "yes")
         return bool(val)
 
+    def get_json(self, name: str) -> Any:
+        """Return the stored JSON string parsed.
+
+        A stored value that does not parse falls back to the parsed
+        default, with a warning: a corrupt settings file must not crash
+        the app, nor be ignored without a word.
+        """
+        key, default = self._resolve(name)
+        raw = self._settings.value(key, default)
+        try:
+            return json.loads(raw)
+        except (TypeError, ValueError) as exc:
+            log.warning("Setting '%s' is not valid JSON (%s); using the default.", name, exc)
+            return json.loads(default)
+
     def get_path(self, name: str) -> Path | None:
         """Return value as a Path, or None if empty/unset."""
         raw = self.get_str(name)
@@ -171,6 +202,10 @@ class ConfigManager:
         """Persist *value* under the registered *name*."""
         key, _ = self._resolve(name)
         self._settings.setValue(key, value)
+
+    def set_json(self, name: str, value: Any) -> None:
+        """Persist *value* as a JSON string under the registered *name*."""
+        self.set(name, json.dumps(value))
 
     # ── Bulk operations ─────────────────────────────────────────
 
