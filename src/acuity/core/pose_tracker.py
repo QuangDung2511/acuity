@@ -33,13 +33,13 @@ import cv2
 import mediapipe as mp
 import numpy as np
 
+from acuity.system.assets import assets_dir
 from acuity.utils.logger import get_logger
 
 log = get_logger(__name__)
 
 # ── Resolve model path ──────────────────────────────────────────
-_PROJECT_ROOT = Path(__file__).resolve().parents[3]  # repo root (src/acuity/core/..)
-_MODEL_PATH = _PROJECT_ROOT / "assets" / "models" / "pose_landmarker.task"
+_MODEL_PATH = assets_dir() / "models" / "pose_landmarker.task"
 
 
 # ── Data structures ─────────────────────────────────────────────
@@ -79,7 +79,7 @@ class PoseAnalyzer:
     ----------
     model_path : str or Path, optional
         Path to the ``pose_landmarker.task`` model file.  Defaults to
-        ``assets/models/pose_landmarker.task`` in the project root.
+        ``models/pose_landmarker.task`` under ``assets_dir()``.
     min_detection_confidence : float
         Minimum confidence for the pose-detection model.
     min_tracking_confidence : float
