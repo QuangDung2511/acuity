@@ -28,21 +28,24 @@
 #
 #   • Foreground window: acuity.system.foreground.create_foreground is
 #     replaced by a provider that reports whatever window the test puts
-#     in front, and the session manager's FocusWatcher is given focus
-#     rules and a clock the test advances, so a 30 s stretch off focus
-#     work takes one real poll instead of 30 s.
+#     in front, focus rules are saved to the settings as the Settings
+#     tab saves them, and the session manager's FocusWatcher is given a
+#     clock the test advances, so a 30 s stretch off focus work takes
+#     one real poll instead of 30 s.
 #
 # What it catches: PySide6 signal-wiring breaks between the pipeline
 # thread and the session manager, events that never reach the DB, and
 # pipeline signals connected again on each focus block (which would
 # log every event twice from the second block on).  For the window
 # tracker: polling outside FOCUS, window events that never reach the
-# DB or the alerts, a title leaking into the reason, and a window
-# episode raising a head-pose alert as well.
+# DB or the alerts, a title leaking into the reason or the log, a
+# switched-off tracker still reading windows, broken saved rules
+# failing silently, and a window episode raising a head-pose alert.
 # ─────────────────────────────────────────────────────────────────
 from __future__ import annotations
 
 import functools
+import logging
 
 import numpy as np
 import pytest
@@ -55,7 +58,6 @@ import acuity.core.session_manager as session_manager
 import acuity.db.database as database
 from acuity.core.calibration import CalibrationRunner
 from acuity.core.face_mesh import FaceResult
-from acuity.core.focus_rules import FocusRule
 from acuity.core.focus_watcher import FocusWatcher
 from acuity.core.foreground_state import ForegroundState
 from acuity.core.pose_tracker import PoseResult
@@ -346,17 +348,19 @@ class _Clock:
 def desk(monkeypatch, stubs):
     """The window tracker's view of the desk: what is in front, the clock.
 
-    The session manager gets a focus rule naming code.exe and the fake
-    clock; everything else about the watcher is the real one.
+    Settings turn window tracking on with one rule naming code.exe, and
+    the session manager's watcher gets the fake clock; everything else
+    about the watcher is the real one.
     Yields (provider, clock).
     """
     provider = _FakeForeground()
     clock = _Clock()
+    cfg = ConfigManager()
+    cfg.set("focus_windows_enabled", True)
+    cfg.set_json("focus_rules", [{"kind": "app", "pattern": "code.exe"}])
     monkeypatch.setattr(foreground, "create_foreground", lambda: provider)
     monkeypatch.setattr(
-        session_manager,
-        "FocusWatcher",
-        functools.partial(FocusWatcher, rules=[FocusRule("app", "code.exe")], clock=clock),
+        session_manager, "FocusWatcher", functools.partial(FocusWatcher, clock=clock)
     )
     return provider, clock
 
@@ -471,3 +475,55 @@ def test_a_window_event_alerts_like_any_other(qtbot, desk, silent_sound_player):
 
     sounds = [c.args[0] for c in alert_manager.SoundPlayer.return_value.play.call_args_list]
     assert sounds == ["distraction"]
+
+
+@pytest.mark.parametrize("log_titles", [False, True])
+def test_window_titles_reach_the_log_only_when_asked(qtbot, desk, harness, caplog, log_titles):
+    """A window title can say who the user is talking to, so it is
+    private: with title logging off (the default) no title reaches the
+    database or the log.  Turned on, titles are logged to help the user
+    write title rules; the event's reason is still the app alone."""
+    provider, clock = desk
+    sm, _, _, _, logged = harness
+    ConfigManager().set("log_window_titles", log_titles)
+
+    with caplog.at_level(logging.DEBUG):
+        sm.start_session()
+        qtbot.waitUntil(lambda: sm.state == SessionState.FOCUS, timeout=_WAIT_MS)
+        _wander_off_until_logged(qtbot, provider, clock, logged, 1)
+        sm.end_session()
+
+    events = queries.get_events_for_session(sm.session_id)
+    assert [e.reason for e in events] == ["firefox.exe"]
+    assert (_BROWSER.title in caplog.text) is log_titles
+
+
+def test_window_tracking_switched_off_never_looks_at_the_screen(qtbot, desk, harness):
+    """With window tracking off, the foreground window is not read at
+    all during focus, rules or not: off means off."""
+    provider, _ = desk
+    sm, _, _, _, _ = harness
+    ConfigManager().set("focus_windows_enabled", False)
+
+    sm.start_session()
+    qtbot.waitUntil(lambda: sm.state == SessionState.FOCUS, timeout=_WAIT_MS)
+    _assert_not_polling(qtbot, provider)
+
+
+def test_unreadable_saved_rules_turn_window_tracking_off_loudly(qtbot, desk, harness, caplog):
+    """A saved rule that no longer makes sense (here a broken title
+    regex) means no rules, so no window alerts, and the log says why
+    instead of the feature dying silently."""
+    provider, clock = desk
+    sm, _, _, _, logged = harness
+    ConfigManager().set_json("focus_rules", [{"kind": "title", "pattern": "("}])
+
+    with caplog.at_level(logging.WARNING):
+        sm.start_session()
+        qtbot.waitUntil(lambda: sm.state == SessionState.FOCUS, timeout=_WAIT_MS)
+    provider.window = _BROWSER
+    clock.now += WINDOW_DISTRACTION_THRESHOLD_DEFAULT_S + 1.0
+    qtbot.wait(1500)  # a running watcher would poll at least once
+
+    assert logged == []
+    assert any("focus rules" in r.getMessage().lower() for r in caplog.records)

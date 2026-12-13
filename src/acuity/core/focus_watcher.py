@@ -19,13 +19,20 @@
 #     Each start builds a fresh engine (no episode carries over a rest,
 #     an absence or a pause) and polls at once, so a new pipeline hears
 #     the current verdict without waiting a second.
-#   • Rules are given, not read here.  No rules classify as UNKNOWN,
-#     which leaves head pose alone and never fires: the feature is off.
+#   • Settings are read from config at each start: the on/off switch,
+#     the rules, the threshold and title logging.  A change made in
+#     Settings applies from the next entry to FOCUS, which every pause,
+#     absence and rest goes through.
+#   • Off, or no rules: the verdict is UNKNOWN, which leaves head pose
+#     alone and never fires, and the foreground window is not read.
+#     Saved rules that no longer parse count as no rules, with a
+#     warning in the log (the Settings tab shows it too).
 #   • A provider that is not available (macOS, Linux in v1) reports
 #     UNKNOWN rather than polling a stub that would read as "no window"
 #     (NEUTRAL); its reason is the adapter's to show.
 #   • Only the app basename goes to the engine, never the title, so a
-#     window title cannot reach an event, the database or the log.
+#     window title cannot reach an event or the database.  The log gets
+#     each window's title only when the user turns on log_window_titles.
 #   • The clock is an argument so the headless session test can move
 #     time by hand; the event timestamp is always the real time.time().
 # ─────────────────────────────────────────────────────────────────
@@ -34,15 +41,16 @@ from __future__ import annotations
 import os
 import sys
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
 from acuity.core.cv_pipeline import EventData
-from acuity.core.focus_rules import FocusRule, classify
+from acuity.core.focus_rules import FocusRule, classify, rules_from_data
 from acuity.core.foreground_state import ForegroundState
 from acuity.core.window_engine import WindowDistractionEngine
-from acuity.system.foreground import ForegroundProvider
+from acuity.system.foreground import ForegroundInfo, ForegroundProvider
+from acuity.utils.config import ConfigManager
 from acuity.utils.logger import get_logger
 
 log = get_logger(__name__)
@@ -52,7 +60,7 @@ _POLL_INTERVAL_MS = 1000
 # Acuity's own windows are neutral.  Run from source (acuity.exe there
 # only launches python.exe) they belong to the interpreter; frozen, the
 # executable is acuity.exe itself.  Either way it is sys.executable.
-_OWN_APP = os.path.basename(sys.executable).lower()
+OWN_APP = os.path.basename(sys.executable).lower()
 
 
 class FocusWatcher(QObject):
@@ -62,8 +70,6 @@ class FocusWatcher(QObject):
     ----------
     provider : ForegroundProvider
         The foreground adapter to poll.
-    rules : iterable of FocusRule
-        The user's focus rules; none means the feature is off.
     clock : callable returning float
         Wall-clock seconds for the engine.
     parent : QObject or None
@@ -83,15 +89,17 @@ class FocusWatcher(QObject):
         self,
         provider: ForegroundProvider,
         *,
-        rules: Iterable[FocusRule] = (),
         clock: Callable[[], float] = time.time,
         parent: QObject | None = None,
     ) -> None:
         super().__init__(parent)
         self._provider = provider
-        self._rules = list(rules)
         self._clock = clock
-        # Built by start(); _poll never runs before it.
+        self._cfg = ConfigManager()
+        # Read from config by start(); _poll never runs before it.
+        self._rules: list[FocusRule] = []
+        self._log_titles = False
+        self._logged_window: ForegroundInfo | None = None
         self._engine: WindowDistractionEngine | None = None
         self._state: ForegroundState | None = None
 
@@ -100,10 +108,26 @@ class FocusWatcher(QObject):
         self._timer.timeout.connect(self._poll)
 
     def start(self) -> None:
-        """Start polling with a fresh engine (no-op if already running)."""
+        """Read the settings and start polling with a fresh engine.
+
+        A no-op if already running.
+        """
         if self._timer.isActive():
             return
-        self._engine = WindowDistractionEngine()
+        cfg = self._cfg
+        self._rules = []
+        if cfg.get_bool("focus_windows_enabled"):
+            try:
+                self._rules = rules_from_data(cfg.get_json("focus_rules"))
+            except ValueError as exc:
+                log.warning(
+                    "Saved focus rules are invalid (%s); window tracking has no rules.", exc
+                )
+        self._log_titles = cfg.get_bool("log_window_titles")
+        self._logged_window = None
+        self._engine = WindowDistractionEngine(
+            threshold_s=cfg.get_float("window_distraction_threshold")
+        )
         self._state = None
         self._poll()
         self._timer.start()
@@ -114,9 +138,10 @@ class FocusWatcher(QObject):
 
     def _poll(self) -> None:
         assert self._engine is not None, "FocusWatcher polled before start()"
-        if self._provider.available:
+        info = None
+        if self._provider.available and self._rules:
             info = self._provider.current()
-            state = classify(info, self._rules, own_app=_OWN_APP)
+            state = classify(info, self._rules, own_app=OWN_APP)
             app = info.app if info is not None else ""
         else:
             state, app = ForegroundState.UNKNOWN, ""
@@ -125,6 +150,10 @@ class FocusWatcher(QObject):
             self._state = state
             log.debug("Foreground state: %s.", state.value)
             self.foreground_state_changed.emit(state)
+
+        if self._log_titles and info is not None and info != self._logged_window:
+            self._logged_window = info
+            log.debug("Window in front: %s: %r.", info.app, info.title)
 
         event = self._engine.update(state, self._clock(), app=app)
         if event is not None:

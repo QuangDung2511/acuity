@@ -5,6 +5,8 @@
 #     basename) or by window title (a regex).
 #   • classify(): turn the foreground window and the rules into a
 #     ForegroundState for the window engine and the head-pose pause.
+#   • rules_from_data() / rules_to_data(): the saved form of the rules,
+#     a JSON-ready list of {"kind", "pattern"}.  The callers do the I/O.
 #
 # Thread: pure.  No Qt and no I/O; the window tracker calls classify()
 # on the GUI thread once per poll.
@@ -91,6 +93,30 @@ class FocusRule:
         if self._regex is not None:
             return self._regex.search(info.title) is not None
         return bool(info.app) and info.app.lower() == self.pattern.lower()
+
+
+def rules_from_data(data: object) -> list[FocusRule]:
+    """Rules from their saved form, a list of ``{"kind", "pattern"}``.
+
+    Raises
+    ------
+    ValueError
+        If *data* is not that shape or any rule in it is invalid.  The
+        message never quotes a pattern, which may be part of a title.
+    """
+    if not isinstance(data, list):
+        raise ValueError(f"saved focus rules must be a list, got {type(data).__name__}")
+    rules = []
+    for item in data:
+        if not isinstance(item, dict) or not isinstance(item.get("pattern"), str):
+            raise ValueError("each saved focus rule needs a kind and a string pattern")
+        rules.append(FocusRule(item.get("kind"), item["pattern"]))
+    return rules
+
+
+def rules_to_data(rules: Iterable[FocusRule]) -> list[dict[str, str]]:
+    """The saved form of *rules*, read back by :func:`rules_from_data`."""
+    return [{"kind": rule.kind, "pattern": rule.pattern} for rule in rules]
 
 
 def classify(

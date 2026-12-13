@@ -29,7 +29,7 @@ Where the face points, as pitch (up/down) and yaw (left/right) read from the fac
 _Avoid_: gaze (Acuity does not track the eyes' direction), torso-relative pitch
 
 **Foreground state**:
-The window tracker's verdict on the window in front: **focus** (the user's focus rules name it), **unfocused** (they don't), **neutral** (Acuity itself, the lock screen, the desktop, a task switcher) or **unknown** (no tracker or no rules). While it is unfocused the window tracker owns the distraction, and the head-pose timer pauses so one distraction raises one alert.
+The window tracker's verdict on the window in front: **focus** (the user's focus rules name it), **unfocused** (they don't), **neutral** (Acuity itself, the lock screen, the desktop, a task switcher) or **unknown** (no tracker, tracking switched off, or no rules). While it is unfocused the window tracker owns the distraction, and the head-pose timer pauses so one distraction raises one alert.
 _Avoid_: window focus (OS keyboard focus is something else), app state
 
 **Focus rule**:
