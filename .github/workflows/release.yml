@@ -1,8 +1,10 @@
 name: Release
 
-# Pushing a v* tag on main builds the Windows app and attaches it to a
-# GitHub release of that tag.  A tag with a hyphen (v0.1.0-rc1) makes a
-# pre-release, for trying the pipeline without announcing a version.
+# Pushing a v* tag builds the Windows app and attaches it to a GitHub
+# release of that tag.  The trigger fires for a tag on any commit; tag
+# only main, after the release PR merges (docs/agents/git-workflow.md).
+# A tag with a hyphen (v0.1.0-rc1) makes a pre-release, for trying the
+# pipeline without announcing a version.
 on:
   push:
     tags: ["v*"]
@@ -12,6 +14,8 @@ jobs:
     runs-on: windows-latest
     permissions:
       contents: write # create the release and upload the zip
+    env:
+      ZIP: Acuity-${{ github.ref_name }}-windows-x64.zip
     defaults:
       run:
         shell: bash
@@ -42,8 +46,10 @@ jobs:
           cp "$(python -c 'import sys; print(sys.base_prefix)')/LICENSE.txt" dist/Acuity/licenses/Python-LICENSE.txt
 
       # A build that misses one of these still starts, then fails at the
-      # first calibration or alert; catch it here instead.  Qt6Core.dll
-      # must stay a separate file (LGPL note in THIRD_PARTY_NOTICES.md).
+      # first calibration or plays no alert sound (the multimedia plugin
+      # is QtMultimedia's default backend on Windows); catch it here.
+      # Qt6Core.dll must stay a separate file (LGPL note in
+      # THIRD_PARTY_NOTICES.md).
       - name: Check bundle
         run: |
           for f in \
@@ -54,25 +60,25 @@ jobs:
             _internal/assets/sounds/fatigue.wav \
             _internal/acuity/ui/styles/dark_theme.qss \
             _internal/mediapipe/tasks/c/libmediapipe.dll \
-            _internal/PySide6/Qt6Core.dll; do
+            _internal/PySide6/Qt6Core.dll \
+            _internal/PySide6/plugins/multimedia/ffmpegmediaplugin.dll; do
             test -f "dist/Acuity/$f" || { echo "::error::missing from bundle: $f"; exit 1; }
           done
 
       - name: Zip
         shell: pwsh
-        run: Compress-Archive -Path dist/Acuity -DestinationPath "Acuity-${{ github.ref_name }}-windows-x64.zip"
+        run: Compress-Archive -Path dist/Acuity -DestinationPath $env:ZIP
 
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
-          zip="Acuity-$TAG-windows-x64.zip"
           flags=()
           [[ "$TAG" == *-* ]] && flags+=(--prerelease)
           # A re-run finds the release already there: replace the zip.
           if gh release view "$TAG" > /dev/null 2>&1; then
-            gh release upload "$TAG" "$zip" --clobber
+            gh release upload "$TAG" "$ZIP" --clobber
           else
-            gh release create "$TAG" "$zip" --title "Acuity $TAG" --generate-notes "${flags[@]}"
+            gh release create "$TAG" "$ZIP" --title "Acuity $TAG" --generate-notes "${flags[@]}"
           fi
