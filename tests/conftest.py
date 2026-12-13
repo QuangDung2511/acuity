@@ -21,17 +21,25 @@
 # the test it guards can drift away from it and turn CI red;
 # test_private_video_fixture.py keeps the name in this file.
 #
+# After every test, Qt leftovers are flushed: pending deferred deletes,
+# posted events, and a garbage collection.  Without it, a Qt object an
+# earlier test left behind could be collected or sent an event later,
+# inside another test's event loop, and crash the whole run with a
+# native access violation (it hit the threaded-pipeline test in about
+# half of full local runs).
+#
 # Thread: GUI (pytest's main thread).
 # ─────────────────────────────────────────────────────────────────
 from __future__ import annotations
 
+import gc
 import os
 import subprocess
 import time
 from pathlib import Path
 
 import pytest
-from PySide6.QtCore import QSettings
+from PySide6.QtCore import QCoreApplication, QEvent, QSettings
 
 _REPO = Path(__file__).resolve().parents[1]
 _PRIVATE_VIDEO = _REPO / "tests" / "fixtures" / "private" / "test_full_session.mp4"
@@ -133,3 +141,13 @@ def private_video() -> Path:
     if not _PRIVATE_VIDEO.exists():
         pytest.skip("needs the private video fixture (tests/fixtures/private/)")
     return _PRIVATE_VIDEO
+
+
+@pytest.fixture(autouse=True)
+def qt_leftovers_flushed():
+    """Destroy what a test left to Qt before the next test starts."""
+    yield
+    if QCoreApplication.instance() is not None:
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        QCoreApplication.processEvents()
+    gc.collect()
