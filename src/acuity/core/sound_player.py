@@ -27,13 +27,13 @@ from pathlib import Path
 from PySide6.QtCore import QObject, QUrl
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 
+from acuity.system.assets import assets_dir
 from acuity.utils.logger import get_logger
 
 log = get_logger(__name__)
 
 # ── Resolve default sound directory ─────────────────────────────
-_PROJECT_ROOT = Path(__file__).resolve().parents[3]  # repo root (src/acuity/core/..)
-_SOUNDS_DIR = _PROJECT_ROOT / "assets" / "sounds"
+_SOUNDS_DIR = assets_dir() / "sounds"
 
 # Default sound file per alert category.  Looked up at play-time
 # so missing files don't crash import.  Keys must match the category

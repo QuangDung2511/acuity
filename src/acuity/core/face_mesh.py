@@ -40,14 +40,14 @@ import cv2
 import mediapipe as mp
 import numpy as np
 
+from acuity.system.assets import assets_dir
 from acuity.utils.angles import ema_angle_deg, matrix_to_pitch_yaw_deg, wrap_deg
 from acuity.utils.logger import get_logger
 
 log = get_logger(__name__)
 
 # ── Resolve model path ──────────────────────────────────────────
-_PROJECT_ROOT = Path(__file__).resolve().parents[3]  # repo root (src/acuity/core/..)
-_MODEL_PATH = _PROJECT_ROOT / "assets" / "models" / "face_landmarker.task"
+_MODEL_PATH = assets_dir() / "models" / "face_landmarker.task"
 
 # Exponential Moving Average alpha for head-pose smoothing.
 # Lower = more smoothing.  0.4 balances responsiveness vs jitter.
@@ -300,7 +300,7 @@ class FaceMeshAnalyzer:
     ----------
     model_path : str or Path, optional
         Path to the ``face_landmarker.task`` model file.  Defaults to
-        ``assets/models/face_landmarker.task`` in the project root.
+        ``models/face_landmarker.task`` under ``assets_dir()``.
     num_faces : int
         Maximum number of faces to detect (default 1 — single user).
     min_detection_confidence : float
