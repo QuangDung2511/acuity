@@ -1,0 +1,78 @@
+name: Release
+
+# Pushing a v* tag on main builds the Windows app and attaches it to a
+# GitHub release of that tag.  A tag with a hyphen (v0.1.0-rc1) makes a
+# pre-release, for trying the pipeline without announcing a version.
+on:
+  push:
+    tags: ["v*"]
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    permissions:
+      contents: write # create the release and upload the zip
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      # A regular (not editable) install from the pins CI tests, so the
+      # build bundles exactly what CI ran.  PyInstaller and its hooks are
+      # build tools, not app dependencies, so they are pinned here.
+      - name: Install
+        run: python -m pip install . -c constraints.txt pyinstaller==6.22.3 pyinstaller-hooks-contrib==2026.11
+
+      - name: Build
+        run: pyinstaller --noconfirm packaging/acuity.spec
+
+      # The PySide6 wheels carry no LGPL text, and the Python runtime's
+      # licence lives outside site-packages, so both are added here.  The
+      # other dependencies' licences ship in _internal/*.dist-info.
+      - name: Add licence files
+        run: |
+          cp LICENSE THIRD_PARTY_NOTICES.md dist/Acuity/
+          mkdir dist/Acuity/licenses
+          cp licenses/* dist/Acuity/licenses/
+          cp "$(python -c 'import sys; print(sys.base_prefix)')/LICENSE.txt" dist/Acuity/licenses/Python-LICENSE.txt
+
+      # A build that misses one of these still starts, then fails at the
+      # first calibration or alert; catch it here instead.  Qt6Core.dll
+      # must stay a separate file (LGPL note in THIRD_PARTY_NOTICES.md).
+      - name: Check bundle
+        run: |
+          for f in \
+            Acuity.exe LICENSE THIRD_PARTY_NOTICES.md \
+            licenses/LGPL-3.0.txt licenses/GPL-3.0.txt licenses/Python-LICENSE.txt \
+            _internal/assets/models/face_landmarker.task \
+            _internal/assets/models/pose_landmarker.task \
+            _internal/assets/sounds/fatigue.wav \
+            _internal/acuity/ui/styles/dark_theme.qss \
+            _internal/mediapipe/tasks/c/libmediapipe.dll \
+            _internal/PySide6/Qt6Core.dll; do
+            test -f "dist/Acuity/$f" || { echo "::error::missing from bundle: $f"; exit 1; }
+          done
+
+      - name: Zip
+        shell: pwsh
+        run: Compress-Archive -Path dist/Acuity -DestinationPath "Acuity-${{ github.ref_name }}-windows-x64.zip"
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          zip="Acuity-$TAG-windows-x64.zip"
+          flags=()
+          [[ "$TAG" == *-* ]] && flags+=(--prerelease)
+          # A re-run finds the release already there: replace the zip.
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release upload "$TAG" "$zip" --clobber
+          else
+            gh release create "$TAG" "$zip" --title "Acuity $TAG" --generate-notes "${flags[@]}"
+          fi
