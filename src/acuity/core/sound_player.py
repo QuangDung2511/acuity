@@ -8,6 +8,11 @@
 #   • Default bundled sound files in assets/sounds/, one per category
 #   • Safe rapid-fire: stops any in-progress playback before
 #     starting the new clip
+#   • Follows the system's default output device: each play() goes to
+#     whatever is the default now.  A QAudioOutput built without a
+#     device keeps the default it saw at start-up, so after Bluetooth
+#     earbuds were removed every alert still went to them.  The device
+#     is logged at start-up, on each change and on each play.
 #
 # Usage:
 #   player = SoundPlayer()
@@ -22,10 +27,11 @@
 # ─────────────────────────────────────────────────────────────────
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QUrl
-from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
+from PySide6.QtMultimedia import QAudioDevice, QAudioOutput, QMediaDevices, QMediaPlayer
 
 from acuity.system.assets import assets_dir
 from acuity.utils.logger import get_logger
@@ -66,18 +72,27 @@ class SoundPlayer(QObject):
     ----------
     parent : QObject or None
         Qt parent.
+    default_output : callable returning QAudioDevice
+        Asked for the system's default output device at each play.
+        Tests pass their own to switch devices without touching the
+        machine's settings.
     """
 
-    def __init__(self, parent: QObject | None = None) -> None:
+    def __init__(
+        self,
+        parent: QObject | None = None,
+        default_output: Callable[[], QAudioDevice] = QMediaDevices.defaultAudioOutput,
+    ) -> None:
         super().__init__(parent)
+        self._default_output = default_output
         self._player = QMediaPlayer(self)
-        self._audio_output = QAudioOutput(self)
+        self._audio_output = QAudioOutput(default_output(), self)
         self._player.setAudioOutput(self._audio_output)
 
         # Wire error signal for diagnostics.
         self._player.errorOccurred.connect(self._on_error)
 
-        log.info("SoundPlayer initialised.")
+        log.info("SoundPlayer initialised (output: %s).", self._device_name())
 
     # ── Properties ──────────────────────────────────────────────
 
@@ -89,6 +104,11 @@ class SoundPlayer(QObject):
     @volume.setter
     def volume(self, value: float) -> None:
         self._audio_output.setVolume(max(0.0, min(1.0, value)))
+
+    @property
+    def output_device(self) -> QAudioDevice:
+        """The device alert sounds play on; each play() first moves it to the default."""
+        return self._audio_output.device()
 
     @property
     def is_playing(self) -> bool:
@@ -124,9 +144,10 @@ class SoundPlayer(QObject):
         if self.is_playing:
             self._player.stop()
 
+        self._follow_default_output()
         self._player.setSource(QUrl.fromLocalFile(str(sound_file)))
         self._player.play()
-        log.debug("Playing sound: %s", sound_file.name)
+        log.debug("Playing sound: %s on %s", sound_file.name, self._device_name())
 
     def stop(self) -> None:
         """Stop any in-progress playback."""
@@ -134,6 +155,24 @@ class SoundPlayer(QObject):
             self._player.stop()
 
     # ── Private helpers ─────────────────────────────────────────
+
+    def _follow_default_output(self) -> None:
+        """Move the output to the system's current default device."""
+        default = self._default_output()
+        if default.isNull():
+            log.warning("No audio output device: alert sounds will not be heard.")
+            return
+        if default != self._audio_output.device():
+            log.info(
+                "Alert sound output changed: %s -> %s",
+                self._device_name(),
+                default.description(),
+            )
+            self._audio_output.setDevice(default)
+
+    def _device_name(self) -> str:
+        device = self._audio_output.device()
+        return device.description() if not device.isNull() else "no output device"
 
     def _resolve_sound(
         self,
