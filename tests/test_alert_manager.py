@@ -1,7 +1,8 @@
 # Tests for alert manager.
 # ─────────────────────────────────────────────────────────────────
 # Three layers:
-#   1. Unit tests (SoundPlayer)   — resolution logic, volume, repr
+#   1. Unit tests (SoundPlayer)   — resolution logic, volume, repr,
+#      following the default output device
 #   2. Unit tests (AlertManager)  — dispatch routing for every
 #      alert mode × event type, mock tray + sound
 #   3. Integration                — real video + CV engines fire
