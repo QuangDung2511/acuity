@@ -18,6 +18,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
+from PySide6.QtMultimedia import QMediaDevices
 
 from acuity.core.alert_manager import AlertManager
 from acuity.core.cv_pipeline import EventData
@@ -165,6 +166,25 @@ class TestSoundPlayerUnit:
         # Player attempted to play — verify source was set.
         source = player._player.source()
         assert "custom_alert.wav" in source.toLocalFile()
+
+    def test_play_follows_the_default_output_device(self, qtbot):
+        """Each alert plays on the device that is the default now, not the
+        one that was default when the app started (intent: removing
+        Bluetooth earbuds mid-session must not leave every later alert
+        playing into earbuds nobody is wearing)."""
+        outputs = QMediaDevices.audioOutputs()
+        if len(outputs) < 2:
+            pytest.skip(f"needs two audio outputs to switch between; found {len(outputs)}")
+        default = outputs[0]
+        player = SoundPlayer(default_output=lambda: default)
+        player.volume = 0.0  # the device is under test, not the sound
+
+        player.play("distraction")
+        assert player.output_device == outputs[0]
+
+        default = outputs[1]
+        player.play("distraction")
+        assert player.output_device == outputs[1]
 
     def test_stop_when_not_playing_is_noop(self, qtbot):
         player = SoundPlayer()

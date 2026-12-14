@@ -14,7 +14,9 @@
 #
 # They are deliberately distinct along three axes (pitch contour,
 # rhythm, and timbre) so they can be told apart without looking at the
-# screen.  Warning-tier sounds are quieter and softer-edged than
+# screen.  Each opens with LEADING_SILENCE_S of silence: Bluetooth
+# earbuds that have been idle drop the start of a sound while their
+# link wakes, which can be all of a short clip.  Warning-tier sounds are quieter and softer-edged than
 # alert-tier ones.  The two rest sounds are each other's mirror image
 # because they are heard in the same context and mean opposite things.
 #
@@ -34,6 +36,13 @@ from pathlib import Path
 
 SAMPLE_RATE = 44_100
 BIT_DEPTH = 2  # bytes per sample (16-bit)
+
+# Silence before every clip, long enough for an idle Bluetooth link to
+# wake before the alert starts.  Unmeasured default, tune from labels:
+# a 0.23 s clip was lost whole on idle earbuds (by-hand test, n=1), but
+# the wake time itself was not measured.  It also delays every sound,
+# rest start and rest end included.
+LEADING_SILENCE_S = 0.4
 
 _OUT_DIR = Path(__file__).resolve().parents[1] / "assets" / "sounds"
 
@@ -187,7 +196,7 @@ def main() -> None:
     _OUT_DIR.mkdir(parents=True, exist_ok=True)
     print(f"Writing default alert sounds to {_OUT_DIR}")
     for name, builder in _SOUNDS.items():
-        _write_wav(_OUT_DIR / name, builder())
+        _write_wav(_OUT_DIR / name, _silence(LEADING_SILENCE_S) + builder())
     print("Done.")
 
 
