@@ -73,7 +73,8 @@ class SoundPlayer(QObject):
     parent : QObject or None
         Qt parent.
     default_output : callable returning QAudioDevice
-        Asked for the system's default output device at each play.
+        Asked for the system's default output device at start-up and
+        again at each play.
         Tests pass their own to switch devices without touching the
         machine's settings.
     """
