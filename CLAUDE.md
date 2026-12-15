@@ -16,6 +16,8 @@ python -m pytest -q tests/test_alert_manager.py        # alert tests: kept out o
 
 Release build: `packaging/acuity.spec` (its header gives the build command); `.github/workflows/release.yml` runs it on `v*` tags.
 
+App log: `acuity.log` in `acuity.system.paths.log_dir()` (Windows: `%APPDATA%\Acuity\Acuity\logs\`). The file gets DEBUG and up, the console only INFO and up, so after a by-hand test read the file first. By-hand audio checks: `tools/listening_test.py`.
+
 The hooks are the source of truth for what runs; CI (`.github/workflows/ci.yml`) runs the same checks on Windows, macOS and Ubuntu. Run Qt tests headless with `QT_QPA_PLATFORM=offscreen`. Integration tests that need the private video fixture (`tests/fixtures/private/`) skip themselves when it is absent.
 
 ## Architecture
