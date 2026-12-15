@@ -15,7 +15,7 @@ If a rule below can be made mechanical, make it a check and delete it from here.
 
 ## Evidence
 
-1. **Every threshold constant carries an evidence comment.** Either the measurement it rests on (distribution, sample size, why it moved), or the literal phrase *unmeasured default, tune from labels*. Changing a threshold means updating its evidence, not just the number.
+1. **Every threshold constant carries an evidence comment.** Either the measurement it rests on (distribution, sample size, why it moved), or the literal phrase *unmeasured default, tune from labels*. Changing a threshold means updating its evidence, not just the number. A workaround for behaviour only a person can observe (sound, hardware) has no labels to tune from: it cites the by-hand experiment it passed.
 2. **Evidence from the private corpus is summarised, never referenced.** Write "median 0.21 over 35 sessions (private corpus, n=1)", not an event ID, session filename or date. Requirement tags from the predecessor's spec (`FR-xx`, `NFR-xx`, `§n`) and port-plan phases and ticket numbers point at documents this repo does not have; write the plain-language intent instead. `tools/check_plan_refs.py` catches the tags; the reviewer checks that evidence is summarised and ADR pointers are right. Long tuning histories go in `docs/decisions/`, and the comment on the constant keeps a short summary plus a pointer to the ADR. Exception: comments carried over verbatim by a port *import* commit (rule 14) are scrubbed in the following cuts commit; flag only references a diff *adds*.
 
 ## Time
