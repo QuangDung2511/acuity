@@ -15,10 +15,12 @@
 # They are deliberately distinct along three axes (pitch contour,
 # rhythm, and timbre) so they can be told apart without looking at the
 # screen.  Warning-tier sounds are quieter and softer-edged than
-# alert-tier ones.  Each clip opens with LEADING_SILENCE_S of silence:
-# Bluetooth earbuds that have been idle drop the start of a sound while
-# their link wakes, which can be all of a short clip.  The two rest sounds are each other's mirror image
+# alert-tier ones.  The two rest sounds are each other's mirror image
 # because they are heard in the same context and mean opposite things.
+#
+# Each clip opens with WAKE_LEAD_IN_S of very quiet noise: Bluetooth
+# earbuds that have been idle drop the start of a sound while their link
+# wakes, which can be all of a short clip.
 #
 # Only the standard library is used, so this runs anywhere without the
 # project's CV dependencies installed.  The generated files are what
@@ -30,19 +32,24 @@
 from __future__ import annotations
 
 import math
+import random
 import struct
 import wave
+from collections.abc import Sequence
 from pathlib import Path
 
 SAMPLE_RATE = 44_100
 BIT_DEPTH = 2  # bytes per sample (16-bit)
 
-# Silence before every clip, long enough for an idle Bluetooth link to
-# wake before the alert starts.  Unmeasured default, tune from labels:
-# the wake-up loss has not been observed on its own, and the shortest
-# clip (distraction, 0.23 s) is shorter than a plausible wake time.  It
-# also delays every sound, rest start and rest end included.
-LEADING_SILENCE_S = 0.4
+# Very quiet noise before every clip, so an idle Bluetooth link wakes
+# before the alert starts.  By-hand listening test (one pair of earbuds,
+# 70 s idle, one trial per variant): after 0.4 s of digital silence the
+# distraction clip was not heard; after 0.4 s of this noise it was, as
+# it was after 1.0 s of silence.  Noise keeps the delay at 0.4 s.  One
+# trial each, so tune from labels.  The lead-in delays every sound, rest
+# start and rest end included; by hand, those do not feel late.
+WAKE_LEAD_IN_S = 0.4
+WAKE_NOISE_DBFS = -50.0  # the level that worked; meant to go unheard
 
 _OUT_DIR = Path(__file__).resolve().parents[1] / "assets" / "sounds"
 
@@ -101,13 +108,24 @@ def _silence(duration_s: float) -> list[float]:
     return [0.0] * int(SAMPLE_RATE * duration_s)
 
 
-def _write_wav(path: Path, samples: list[float], peak: float = 0.85) -> None:
-    """Normalise to *peak* and write a 16-bit mono WAV."""
+def _wake_noise(duration_s: float) -> list[float]:
+    """Uniform noise at WAKE_NOISE_DBFS peak.  Seeded, so regenerating
+    gives the same files."""
+    amp = 10 ** (WAKE_NOISE_DBFS / 20)
+    rng = random.Random(0)
+    return [rng.uniform(-amp, amp) for _ in range(int(SAMPLE_RATE * duration_s))]
+
+
+def _write_wav(
+    path: Path, samples: list[float], peak: float = 0.85, lead_in: Sequence[float] = ()
+) -> None:
+    """Normalise *samples* to *peak*, put *lead_in* in front as it is
+    (so its level does not move with the clip's), and write a 16-bit
+    mono WAV."""
     loudest = max((abs(s) for s in samples), default=0.0)
     gain = (peak / loudest) if loudest > 0 else 0.0
-    frames = b"".join(
-        struct.pack("<h", int(max(-1.0, min(1.0, s * gain)) * 32767)) for s in samples
-    )
+    samples = [*lead_in, *(s * gain for s in samples)]
+    frames = b"".join(struct.pack("<h", int(max(-1.0, min(1.0, s)) * 32767)) for s in samples)
     with wave.open(str(path), "wb") as wav:
         wav.setnchannels(1)
         wav.setsampwidth(BIT_DEPTH)
@@ -196,7 +214,7 @@ def main() -> None:
     _OUT_DIR.mkdir(parents=True, exist_ok=True)
     print(f"Writing default alert sounds to {_OUT_DIR}")
     for name, builder in _SOUNDS.items():
-        _write_wav(_OUT_DIR / name, _silence(LEADING_SILENCE_S) + builder())
+        _write_wav(_OUT_DIR / name, builder(), lead_in=_wake_noise(WAKE_LEAD_IN_S))
     print("Done.")
 
 
