@@ -11,6 +11,11 @@
 #   PRESENT_NO_FACE — Face lost, body visible → user is looking away
 #   ABSENT          — Neither visible → user may have left
 #
+# Absence confirmation: ABSENT frames alone never send a block away.
+# AbsenceConfirmation confirms an absence only after ABSENCE_CONFIRM_S
+# of them in a row, since one dropped frame used to end blocks; it takes
+# the frame time as an argument, so its tests can step time unevenly.
+#
 # Thread: pure; called from the CV worker thread.
 #
 # Used by:
@@ -29,6 +34,7 @@ from enum import Enum, auto
 
 from acuity.core.face_mesh import FaceResult
 from acuity.core.pose_tracker import PoseResult
+from acuity.utils.constants import ABSENCE_CONFIRM_S
 
 
 class PresenceState(Enum):
@@ -48,7 +54,7 @@ class PresenceState(Enum):
         frame.  The Away timer should NOT start.
     ABSENT
         Neither face nor body is visible — the user may have left.
-        The Away countdown should begin.
+        The absence confirmation should begin.
     """
 
     PRESENT = auto()
@@ -96,3 +102,43 @@ def determine_presence(
     if pose.pose_detected:
         return PresenceState.PRESENT_NO_FACE
     return PresenceState.ABSENT
+
+
+class AbsenceConfirmation:
+    """Confirms an absence once it has lasted ``ABSENCE_CONFIRM_S``.
+
+    Fed every analysed frame's presence with the time it was seen.  Any
+    presence (the face, or a person without it) cancels the absence
+    under way, so the seconds must be continuous.  Each absence is
+    confirmed once.
+    """
+
+    def __init__(self) -> None:
+        self._absent_since: float | None = None
+        self._confirmed = False
+
+    def update(self, presence: PresenceState, now: float) -> float | None:
+        """Feed one frame.
+
+        Returns the time of the absence's first absent frame on the
+        frame that confirms it, and ``None`` on every other frame.
+        """
+        if presence != PresenceState.ABSENT:
+            self.reset()
+            return None
+        if self._absent_since is None:
+            self._absent_since = now
+        if self._confirmed or now - self._absent_since < ABSENCE_CONFIRM_S:
+            return None
+        self._confirmed = True
+        return self._absent_since
+
+    @property
+    def absent_since(self) -> float | None:
+        """The first absent frame's time while an absence is under way."""
+        return self._absent_since
+
+    def reset(self) -> None:
+        """Forget the absence under way, as frames stop being analysed."""
+        self._absent_since = None
+        self._confirmed = False

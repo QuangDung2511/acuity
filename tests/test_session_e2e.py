@@ -23,7 +23,11 @@
 #     only way presence can change in CI.  The private-video tests in
 #     test_session_manager.py cover the real analyzers locally.
 #   • Timing: calibration is shortened to 0.3 s, so the test takes
-#     seconds, not 30 s.
+#     seconds, not 30 s.  The harness's session manager runs on a clock
+#     the test advances, and hands it to its pipeline, so 6 s out of
+#     view and a 15 s away take a few real frames and one away tick.
+#     The stand-ins count the frames analysed, so a test knows the
+#     pipeline has seen the scene it just set before moving the clock.
 #   • Review dialog: replaced by a stand-in that records what it was
 #     asked to show and returns "Skip", since a real modal would block.
 #     The rating dialog likewise, answering with a scripted point, and
@@ -33,22 +37,24 @@
 #   • Foreground window: acuity.system.foreground.create_foreground is
 #     replaced by a provider that reports whatever window the test puts
 #     in front, focus rules are saved to the settings as the Settings
-#     tab saves them, and the session manager's FocusWatcher is given a
-#     clock the test advances, so a 30 s stretch off focus work takes
-#     one real poll instead of 30 s.
+#     tab saves them, and the session manager's FocusWatcher is given
+#     the same clock, so a 30 s stretch off focus work takes one real
+#     poll instead of 30 s.
 #
 # What it catches: PySide6 signal-wiring breaks between the pipeline
 # thread and the session manager (calibration, a lost face, events),
 # events that never reach the DB, pipeline signals connected again on
 # each focus block (which would log every event twice from the second
 # block on), and a lowered head or a lost face raising a distraction
-# within the test's 1.5 s (ADR 0005).  The pipeline's events are
-# fatigue events now, which no stand-in scripts cheaply, so the second
-# block emits the pipeline's event signal itself.  For the window
-# tracker: polling outside FOCUS, window events that never reach the
-# DB or the alerts, a title leaking into the reason or the log, a
-# switched-off tracker still reading windows, and broken saved rules
-# failing silently.
+# within the test's 1.5 s (ADR 0005).  For presence: a block sent away
+# by a short absence, an away counted from the confirmation instead of
+# the first absent frame, and a lost camera waiting for a confirmation
+# it cannot get.  The pipeline's events are fatigue events now, which no
+# stand-in scripts cheaply, so the second block emits the pipeline's
+# event signal itself.  For the window tracker: polling outside FOCUS,
+# window events that never reach the DB or the alerts, a title leaking
+# into the reason or the log, a switched-off tracker still reading
+# windows, and broken saved rules failing silently.
 # ─────────────────────────────────────────────────────────────────
 from __future__ import annotations
 
@@ -76,6 +82,7 @@ from acuity.ui import main_window
 from acuity.utils.config import ConfigManager
 from acuity.utils.constants import (
     ALERT_SOUND_ONLY,
+    EVENT_AWAY,
     EVENT_DISTRACTION_WINDOW,
     EVENT_FATIGUE,
     WINDOW_DISTRACTION_THRESHOLD_DEFAULT_S,
@@ -91,21 +98,24 @@ class _Scene:
         self.head_pitch = 0.0  # degrees from the screen, both readings; negative looks down
         self.face_hidden = False  # True: the body is seen but not the face
         self.present = True  # False: no face and no body, so the user is away
+        self.camera_unplugged = False  # True: the camera stops delivering frames
+        self.frames = 0  # frames the pipeline has analysed
 
 
 class _SyntheticSource:
     """A FrameSource of blank frames, recording its open/release."""
 
-    def __init__(self, log: list[str]) -> None:
+    def __init__(self, log: list[str], scene: _Scene) -> None:
         self._log = log
+        self._scene = scene
         self._open = True
         log.append("open")
 
     def isOpened(self) -> bool:
-        return self._open
+        return self._open and not self._scene.camera_unplugged
 
     def read(self):
-        if not self._open:
+        if not self.isOpened():
             return False, None
         return True, np.zeros((240, 320, 3), dtype=np.uint8)
 
@@ -126,6 +136,7 @@ class _FakeFaceMesh:
         self._scene = scene
 
     def process(self, frame) -> FaceResult:
+        self._scene.frames += 1
         return FaceResult(
             ear_left=0.30,
             ear_right=0.30,
@@ -164,7 +175,7 @@ def stubs(monkeypatch, qtbot):
     source_log: list[str] = []
 
     def open_source(spec):
-        return _SyntheticSource(source_log)
+        return _SyntheticSource(source_log, scene)
 
     monkeypatch.setattr(camera, "open_source", open_source)
     monkeypatch.setattr(cv_pipeline, "FaceMeshAnalyzer", lambda: _FakeFaceMesh(scene))
@@ -184,10 +195,10 @@ def stubs(monkeypatch, qtbot):
 
 
 @pytest.fixture()
-def harness(stubs):
-    """A SessionManager on a fresh DB, fed by the synthetic source."""
+def harness(stubs, clock):
+    """A SessionManager on a fresh DB, fed by the synthetic source, on the test's clock."""
     scene, source_log = stubs
-    sm = SessionManager()
+    sm = SessionManager(clock=clock)
     states: list[str] = []
     logged: list[str] = []
     sm.state_changed.connect(states.append)
@@ -272,6 +283,90 @@ def test_looking_away_from_the_screen_raises_no_distraction(qtbot, harness, post
 
     assert logged == []
     assert sm.state == SessionState.FOCUS
+
+
+# ── Presence and away ───────────────────────────────────────────
+
+
+def _frames_pass(qtbot, scene) -> None:
+    """Wait until the pipeline has analysed a whole frame of the scene as it is now."""
+    seen = scene.frames
+    qtbot.waitUntil(lambda: scene.frames >= seen + 2, timeout=_WAIT_MS)
+
+
+def _step_out(qtbot, scene) -> None:
+    """Leave the camera's view: the next frame is the first absent one."""
+    scene.present = False
+    _frames_pass(qtbot, scene)
+
+
+def _step_out_for(qtbot, scene, clock, seconds: float) -> None:
+    """Stay out of view for this many seconds of the test's clock."""
+    _step_out(qtbot, scene)
+    clock.now += seconds
+    _frames_pass(qtbot, scene)
+
+
+def _leave_the_desk(qtbot, sm, scene, clock) -> None:
+    """Stay out of view past the absence confirmation, until the block is away."""
+    _step_out(qtbot, scene)
+    clock.now += 6.0
+    qtbot.waitUntil(lambda: sm.state == SessionState.AWAY, timeout=_WAIT_MS)
+
+
+def test_a_block_goes_away_only_after_5_s_of_absence(qtbot, harness, clock):
+    """One frame with nobody in it used to send a block away, and every
+    logged Away started that way.  Now it takes 5 s of continuous
+    absence, the camera stays on through them, and a shorter absence
+    leaves nothing behind.  The away threshold (15 s) still counts from
+    the first absent frame, so the Away event says how long the user was
+    really gone, and the block's focus time stops where they left."""
+    sm, scene, source_log, _, _ = harness
+    sm.start_session()
+    qtbot.waitUntil(lambda: sm.state == SessionState.FOCUS, timeout=_WAIT_MS)
+
+    _step_out_for(qtbot, scene, clock, 3.0)
+    assert sm.state == SessionState.FOCUS
+    scene.present = True  # back after 3 s
+    _frames_pass(qtbot, scene)
+    _step_out_for(qtbot, scene, clock, 3.0)  # 6 s gone in all, but not in a row
+    assert sm.state == SessionState.FOCUS
+    assert source_log == ["open"]  # the camera stayed on
+    assert queries.get_events_for_session(sm.session_id) == []
+
+    clock.now += 3.0  # this absence reaches 6 s
+    qtbot.waitUntil(lambda: sm.state == SessionState.AWAY, timeout=_WAIT_MS)
+    assert source_log == ["open", "release"]
+
+    clock.now += 9.0  # 15 s since this absence's first frame
+    session_id = sm.session_id
+    qtbot.waitUntil(lambda: queries.get_events_for_session(session_id) != [], timeout=_WAIT_MS)
+    [away] = queries.get_events_for_session(session_id)
+    assert (away.event_type, away.duration) == (EVENT_AWAY, 15.0)
+
+    sm.end_from_away()
+    [block] = queries.get_blocks_for_session(session_id)
+    assert block.duration == 3.0  # the first 3 s absence counted, the second did not
+
+
+def test_losing_the_camera_goes_away_at_once(qtbot, harness, clock):
+    """With no camera there is no telling whether anyone is at the desk,
+    so there is nothing left to confirm: the block goes away at once,
+    here 3 s into an absence, short of the 5 s a confirmation needs.
+    The away still counts from that absence's first frame."""
+    sm, scene, _, _, _ = harness
+    sm.start_session()
+    qtbot.waitUntil(lambda: sm.state == SessionState.FOCUS, timeout=_WAIT_MS)
+    _step_out_for(qtbot, scene, clock, 3.0)
+
+    scene.camera_unplugged = True
+    qtbot.waitUntil(lambda: sm.state == SessionState.AWAY, timeout=_WAIT_MS)
+
+    clock.now += 12.0  # 15 s since the absence's first frame
+    session_id = sm.session_id
+    qtbot.waitUntil(lambda: queries.get_events_for_session(session_id) != [], timeout=_WAIT_MS)
+    [away] = queries.get_events_for_session(session_id)
+    assert (away.event_type, away.duration) == (EVENT_AWAY, 15.0)
 
 
 class _FakeReviewDialog:
@@ -483,7 +578,15 @@ class _Clock:
 
 
 @pytest.fixture()
-def desk(monkeypatch, stubs):
+def clock() -> _Clock:
+    """One clock for the desk: the harness's session manager and its
+    pipeline read it, and so does the window tracker wherever the desk
+    fixture is in use."""
+    return _Clock()
+
+
+@pytest.fixture()
+def desk(monkeypatch, stubs, clock):
     """The window tracker's view of the desk: what is in front, the clock.
 
     Settings turn window tracking on with one rule naming code.exe, and
@@ -492,7 +595,6 @@ def desk(monkeypatch, stubs):
     Yields (provider, clock).
     """
     provider = _FakeForeground()
-    clock = _Clock()
     cfg = ConfigManager()
     cfg.set("focus_windows_enabled", True)
     cfg.set_json("focus_rules", [{"kind": "app", "pattern": "code.exe"}])
@@ -547,7 +649,7 @@ def test_window_tracker_watches_only_during_focus(qtbot, desk, harness):
     """The foreground window is only the user's business while they are
     meant to be working: pause, absence and rest stop the polling, and
     each return to focus starts it again."""
-    provider, _ = desk
+    provider, clock = desk
     sm, scene, _, _, _ = harness
 
     sm.start_session()
@@ -559,8 +661,7 @@ def test_window_tracker_watches_only_during_focus(qtbot, desk, harness):
     sm.resume()
     _assert_polling(qtbot, provider)
 
-    scene.present = False
-    qtbot.waitUntil(lambda: sm.state == SessionState.AWAY, timeout=_WAIT_MS)
+    _leave_the_desk(qtbot, sm, scene, clock)
     _assert_not_polling(qtbot, provider)
     scene.present = True
     sm.continue_from_away()

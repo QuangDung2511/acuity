@@ -6,7 +6,8 @@
 # Thread: the run() loop and everything it calls run on the worker
 # thread.  The public setters are called from the GUI thread and only
 # write plain attributes the worker reads once per frame.  Results
-# leave through Qt signals only.
+# leave through Qt signals only.  The clock passed in is called on the
+# worker thread.
 #
 # Two phases per focus block:
 #   1. Calibration (10 s) — collects baselines, emits frames
@@ -18,13 +19,23 @@
 # Signals:
 #   frame_ready(QImage)         — BGR frame converted to QImage
 #   event_detected(EventData)   — fatigue
-#   face_lost()                 — presence entered ABSENT state
+#   face_lost(float)            — an absence was confirmed (neither face
+#                                 nor person for ABSENCE_CONFIRM_S), or
+#                                 the camera was lost; carries the time
+#                                 of the absence's first absent frame on
+#                                 the clock (the loss itself, if no
+#                                 absence was under way)
 #   calibration_progress(int)   — 0..100 during calibration phase
 #
 # Resource management:
 #   Camera is released via stop() or release_camera() when the
 #   session enters rest, away, or ends.  The pipeline can be
 #   restarted for the next focus block via start().
+#
+# Absence: the session manager goes away only on face_lost, so the
+# confirmation lives here, timed on the clock the session manager hands
+# over.  The camera stays on and the engines keep their frames through
+# it, as for a person seen without the face.
 #
 # Frame source: the camera is opened through the system camera adapter
 # (acuity.system.camera.open_source), so a test can substitute a
@@ -43,6 +54,7 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 
 import cv2
@@ -58,7 +70,7 @@ from acuity.core.debug_snapshot import DebugSnapshot
 from acuity.core.face_mesh import FaceMeshAnalyzer, FaceResult
 from acuity.core.fatigue_engine import FatigueEngine, FatigueEvent
 from acuity.core.pose_tracker import PoseAnalyzer, PoseResult
-from acuity.core.presence import PresenceState, determine_presence
+from acuity.core.presence import AbsenceConfirmation, PresenceState, determine_presence
 from acuity.utils.angles import wrap_deg
 from acuity.utils.config import ConfigManager
 from acuity.utils.constants import PERCLOS_GATE
@@ -129,12 +141,16 @@ class CVPipelineThread(QThread):
         If provided, skip calibration and jump straight to tracking
         using these baselines (useful for testing / re-calibration
         that already completed externally).
+    clock : callable returning float
+        Seconds the absence confirmation is timed on: the session
+        manager's clock, so the absence start it reports is on the time
+        line the away is counted on.  Frame pacing stays on real time.
     """
 
     # ── Signals ─────────────────────────────────────────────────
     frame_ready = Signal(QImage)
     event_detected = Signal(object)  # EventData
-    face_lost = Signal()
+    face_lost = Signal(float)  # time of the absence's first absent frame
     calibration_progress = Signal(int)
     calibration_complete = Signal(object)  # CalibrationResult
 
@@ -143,9 +159,12 @@ class CVPipelineThread(QThread):
         device_index: int = 0,
         calibration_result: CalibrationResult | None = None,
         parent: QThread | None = None,
+        *,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         super().__init__(parent)
         self._device_index = device_index
+        self._clock = clock
         self._pre_calibration = calibration_result
         self._running = False
         self._paused = False
@@ -160,8 +179,8 @@ class CVPipelineThread(QThread):
         # can reference baselines during the tracking phase.
         self._cal_result: CalibrationResult | None = None
 
-        # Presence tracking for face_lost signal.
-        self._prev_presence: PresenceState = PresenceState.PRESENT
+        # Turns ABSENT frames into one confirmed absence (face_lost).
+        self._absence = AbsenceConfirmation()
 
         # ── Debug overlay ────────────────────────────────
         # Read from config at construction so the pipeline respects the
@@ -398,8 +417,11 @@ class CVPipelineThread(QThread):
             ok, frame = self._read_frame()
             if not ok:
                 if not self._camera.is_opened:
+                    # No frames, no presence to judge: away at once,
+                    # counted from the absence under way, if any.
                     log.error("Camera lost during tracking.")
-                    self.face_lost.emit()
+                    since = self._absence.absent_since
+                    self.face_lost.emit(self._clock() if since is None else since)
                     return
                 self._sleep_until(t_start)
                 continue
@@ -408,8 +430,10 @@ class CVPipelineThread(QThread):
             # but skip all analysis and signal emission.  FatigueEngine
             # hears of the pause through on_session_pause/on_session_resume,
             # which need the pause duration to decay the score rather than
-            # discard it.
+            # discard it.  The frames it skips say nothing about the desk,
+            # so an absence under way starts over after it.
             if self._paused:
+                self._absence.reset()
                 self._sleep_until(t_start)
                 continue
 
@@ -424,10 +448,11 @@ class CVPipelineThread(QThread):
             # ── Presence fusion ─────────────────────────
             presence = determine_presence(face, pose)
 
-            # Emit face_lost when presence transitions to ABSENT.
-            if presence == PresenceState.ABSENT and self._prev_presence != PresenceState.ABSENT:
-                self.face_lost.emit()
-            self._prev_presence = presence
+            # Away only once the absence is confirmed, never on one
+            # absent frame.
+            absent_since = self._absence.update(presence, self._clock())
+            if absent_since is not None:
+                self.face_lost.emit(absent_since)
 
             # ── Engines ─────────────────────────────────────────
             self._fatigue_engine.update(
