@@ -22,6 +22,8 @@
 # torso_pitch_deg and the body-relative pitch pair are gone with the
 # detectors and the torso term that produced them.
 # pose_detected stays: the pose landmarker still feeds presence.
+# The head-pose distraction fields (deviation, tolerances, timer, desk
+# writing mode) are gone with that detector (ADR 0005).
 # ─────────────────────────────────────────────────────────────────
 from __future__ import annotations
 
@@ -60,8 +62,8 @@ class DebugSnapshot:
         which cannot be re-thresholded or normalised offline.
     head_pitch_m : float
         Head pitch from the transformation matrix (degrees, positive =
-        looking up, bounded to ±90°).  The angle the distraction engine
-        judges; ``pitch`` above is the solvePnP angle fatigue uses.
+        looking up, bounded to ±90°).  Logged and drawn only; ``pitch``
+        above is the solvePnP angle fatigue uses.
     head_yaw_m : float
         Head yaw from the transformation matrix (degrees, positive =
         turned toward the image right).
@@ -75,11 +77,8 @@ class DebugSnapshot:
     baseline_ear_std : float
         Standard deviation of EAR samples during calibration.
 
-    head_pose_deviated : bool
-        Whether the matrix pitch/yaw exceeds the tolerance threshold.
     head_pitch_delta_m : float
-        Shortest-arc ``|head_pitch_m − matrix pitch baseline|`` in degrees:
-        what the distraction engine compares with its pitch tolerance.
+        Shortest-arc ``|head_pitch_m − matrix pitch baseline|`` in degrees.
     head_yaw_delta_m : float
         Shortest-arc ``|head_yaw_m − matrix yaw baseline|`` in degrees.
     pitch_delta : float
@@ -88,18 +87,6 @@ class DebugSnapshot:
         baseline from ``pitch ± pitch_delta``.
     yaw_delta : float
         Shortest-arc ``|yaw − baseline_yaw|`` (solvePnP) in degrees.
-    head_pose_pitch_tolerance_deg : float
-        Pitch tolerance before the distraction timer starts (°).
-    head_pose_yaw_tolerance_deg : float
-        Yaw tolerance before the distraction timer starts (°).
-    pose_timer_elapsed_s : float
-        Seconds the head-pose distraction timer has been running.
-    pose_timer_threshold_s : float
-        Threshold that triggers a Distraction_Pose event.
-    pose_timer_fired : bool
-        True if the pose timer already fired this episode.
-    desk_writing_mode : bool
-        Whether desk-writing mode is active (suppresses Trigger A).
 
     blink_threshold : float
         EAR value below which the eyes are considered closed.
@@ -190,8 +177,8 @@ class DebugSnapshot:
     yaw: float = 0.0
     roll: float = 0.0
     blink_score: float | None = None  # eyeBlink blendshape; None = no evidence
-    head_pitch_m: float = 0.0  # transformation-matrix pitch (distraction)
-    head_yaw_m: float = 0.0  # transformation-matrix yaw (distraction)
+    head_pitch_m: float = 0.0  # transformation-matrix pitch
+    head_yaw_m: float = 0.0  # transformation-matrix yaw
 
     # ── Calibration baselines ─────────────────────────────────────
     baseline_pitch: float = 0.0  # solvePnP (fatigue)
@@ -199,18 +186,11 @@ class DebugSnapshot:
     baseline_ear: float = 0.0
     baseline_ear_std: float = 0.0
 
-    # ── Distraction engine — head pose ────────────────────────────
-    head_pose_deviated: bool = False
-    head_pitch_delta_m: float = 0.0  # matrix delta, judged by the engine
-    head_yaw_delta_m: float = 0.0  # matrix delta, judged by the engine
+    # ── Head pose ─────────────────────────────────────────────────
+    head_pitch_delta_m: float = 0.0  # matrix delta
+    head_yaw_delta_m: float = 0.0  # matrix delta
     pitch_delta: float = 0.0  # solvePnP delta (replay tool contract)
     yaw_delta: float = 0.0  # solvePnP delta
-    head_pose_pitch_tolerance_deg: float = 20.0
-    head_pose_yaw_tolerance_deg: float = 15.0
-    pose_timer_elapsed_s: float = 0.0
-    pose_timer_threshold_s: float = 15.0
-    pose_timer_fired: bool = False
-    desk_writing_mode: bool = False
 
     # ── Fatigue engine ────────────────────────────────────────────
     pitch_gated: bool = False  # head pitched down past the gate

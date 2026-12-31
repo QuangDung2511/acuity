@@ -1,8 +1,8 @@
 # Settings Tab — alert config, thresholds, camera, audio, theme.
 # ─────────────────────────────────────────────────────────────────
 # Implements every user-configurable setting: camera device, per-category
-# alert behaviour and audio, detection thresholds, desk writing mode, theme
-# and the debug overlay, and the "Focus windows" group: window tracking
+# alert behaviour and audio, the away threshold, theme and the debug
+# overlay, and the "Focus windows" group: window tracking
 # on/off, the focus rules (typed, or captured from the window in front),
 # its threshold and title logging.  Also shows whether the camera,
 # power and foreground-window adapters work on this OS, and why not.
@@ -11,8 +11,6 @@
 #   SettingsTab(parent=None) → QWidget
 #
 #   Signals:
-#     desk_writing_mode_changed(bool) — emitted when checkbox toggled.
-#       MainWindow connects this to pipeline.set_desk_writing_mode().
 #     theme_changed(str)              — "dark" | "light"
 #
 # All values read/written via ConfigManager (QSettings-backed).  The
@@ -22,7 +20,9 @@
 # Thread: GUI.
 #
 # The original's phone and posture alert rows, thresholds and audio
-# pickers are gone with their detectors.
+# pickers are gone with their detectors, and the head-pose threshold
+# and Desk Writing Mode with that one (ADR 0005).  Their saved values
+# stay in the settings file, unread.
 # ─────────────────────────────────────────────────────────────────
 
 from __future__ import annotations
@@ -74,8 +74,6 @@ from acuity.utils.constants import (
     FACE_LOST_THRESHOLD_MIN_S,
     FATIGUE_REST_DYNAMIC,
     FATIGUE_REST_PROMPT,
-    HEAD_POSE_THRESHOLD_MAX_S,
-    HEAD_POSE_THRESHOLD_MIN_S,
     REST_BUTTON_UNLOCK_MAX_M,
     REST_BUTTON_UNLOCK_MIN_M,
     STRUCTURED_LONG_REST_MAX_M,
@@ -151,9 +149,8 @@ class SettingsTab(QWidget):
     Sections (matching ui_sketches/settings_tab.png):
       1. Alert Config — radio buttons (Log Only / Notification Only /
          Sound Only / Notification + Sound) for Distractions, Fatigue
-         Warning, Fatigue Alert.  Desk Writing Mode checkbox inside
-         Distractions row.
-      2. Thresholds — sliders for Trigger A (head pose) and Away.
+         Warning, Fatigue Alert.
+      2. Thresholds — the Away slider.
       3. Audio — custom audio file pickers per alert type.
       4. Camera — device dropdown (populated from CameraManager.list_devices)
          and the camera adapter's availability and reason.
@@ -165,7 +162,6 @@ class SettingsTab(QWidget):
     """
 
     # ── Signals ────────────────────────────────────────────────────
-    desk_writing_mode_changed = Signal(bool)
     theme_changed = Signal(str)  # "dark" | "light"
     debug_overlay_changed = Signal(bool)  # emitted when debug overlay toggled
 
@@ -223,19 +219,6 @@ class SettingsTab(QWidget):
         # ── Distractions row ────────────────────────────────────
         dist_row = self._make_alert_row("Distractions", "alert_distraction")
         layout.addLayout(dist_row)
-
-        # Desk Writing Mode checkbox — lives inside the Distraction section,
-        # since it only changes distraction detection.
-        desk_row = QHBoxLayout()
-        desk_row.setContentsMargins(120, 0, 0, 0)  # indent under label
-        self._desk_writing_cb = QCheckBox("Desk Writing Mode")
-        self._desk_writing_cb.setToolTip(
-            "Suppress head-pose distraction alerts while writing at your desk."
-        )
-        self._desk_writing_cb.toggled.connect(self._on_desk_writing_toggled)
-        desk_row.addWidget(self._desk_writing_cb)
-        desk_row.addStretch(1)
-        layout.addLayout(desk_row)
 
         # ── Separator ────────────────────────────────────────────
         layout.addWidget(self._make_hline())
@@ -431,7 +414,7 @@ class SettingsTab(QWidget):
         return row
 
     def _build_threshold_group(self) -> QGroupBox:
-        """Threshold group: sliders for Trigger A (head pose) and Away."""
+        """Threshold group: the Away slider."""
         group = QGroupBox("Thresholds")
         layout = QVBoxLayout(group)
         layout.setSpacing(10)
@@ -440,12 +423,6 @@ class SettingsTab(QWidget):
         self._slider_value_labels: dict[str, QLabel] = {}
 
         rows = [
-            (
-                "Trigger A (Head Pose)",
-                "head_pose_threshold",
-                HEAD_POSE_THRESHOLD_MIN_S,
-                HEAD_POSE_THRESHOLD_MAX_S,
-            ),
             (
                 "Away State",
                 "face_lost_threshold",
@@ -842,9 +819,6 @@ class SettingsTab(QWidget):
                     rb.setChecked(True)
                     break
 
-        # ── Desk Writing Mode ─────────────────────────────────────
-        self._desk_writing_cb.setChecked(cfg.get_bool("desk_writing_mode"))
-
         # ── Event review ──────────────────────────────────────────
         self._review_events_cb.setChecked(cfg.get_bool("review_events"))
 
@@ -937,14 +911,6 @@ class SettingsTab(QWidget):
         if value:
             self._cfg.set(config_key, value)
             log.debug("Alert config: %s = %s", config_key, value)
-
-    # ── Slot: desk writing mode ────────────────────────────────────
-
-    def _on_desk_writing_toggled(self, checked: bool) -> None:
-        """Persist and signal the live pipeline."""
-        self._cfg.set("desk_writing_mode", checked)
-        self.desk_writing_mode_changed.emit(checked)
-        log.debug("Desk writing mode: %s", checked)
 
     # ── Slot: event review ─────────────────────────────────────────
 

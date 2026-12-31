@@ -17,7 +17,6 @@
 #   - face_mesh.py         (pitch normalisation + smoothing, matrix angles)
 #   - calibration.py       (baseline pitch/yaw)
 #   - fatigue_engine.py    (EAR gate, head-nod detection)
-#   - distraction_engine.py(head-pose deviation)
 #   - cv_pipeline.py       (debug/CSV pitch_gated column)
 #
 # Thread: any (pure functions).

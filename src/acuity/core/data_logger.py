@@ -12,7 +12,7 @@
 # blink_score, yawn_threshold, fatigue_score and timestamp_wall, must
 # keep its name (tests/test_data_logger.py checks this).
 #
-# 52 columns grouped as:
+# 49 columns grouped as:
 #   Timing (3)       : timestamp_mono, timestamp_wall, frame_number
 #   Presence (1)     : presence
 #   Face mesh (14)   : face_detected, ear_left, ear_right, ear_avg,
@@ -20,8 +20,8 @@
 #                      pitch_gated, ear_suppressed, head_pitch_m,
 #                      head_yaw_m
 #                      (pitch/yaw are solvePnP, used by fatigue;
-#                      head_*_m are the transformation-matrix angles
-#                      the distraction engine judges)
+#                      head_*_m are the transformation-matrix angles,
+#                      logged for analysis only)
 #   Fatigue raw (12) : smoothed_ear, blink_threshold, eyes_closed,
 #                      eyes_shut, perclos, blink_rate,
 #                      baseline_blink_rate, avg_blink_duration_ms,
@@ -33,17 +33,16 @@
 #                      microsleep_active, microsleep_elapsed_s,
 #                      episode_bilateral_share, episode_blink_confirm,
 #                      microsleep_withheld
-#   Distraction (5)  : head_pose_deviated, pitch_delta, yaw_delta,
-#                      pose_timer_elapsed_s, pose_timer_fired
-#                      (head_pose_deviated is judged on the matrix
-#                      angles; pitch_delta / yaw_delta stay solvePnP
-#                      deltas, because the replay tool recovers the
-#                      fatigue baseline from pitch ± pitch_delta)
+#   Head pose (2)    : pitch_delta, yaw_delta
+#                      (solvePnP deltas, because the replay tool
+#                      recovers the fatigue baseline from
+#                      pitch ± pitch_delta)
 #   Pose (1)         : pose_detected (presence input)
 #   Events (3)       : event_fired, event_type, event_reason
 #
 # The original's phone and posture columns are gone with their
-# detectors.
+# detectors, and the head-pose distraction columns (head_pose_deviated,
+# pose_timer_elapsed_s, pose_timer_fired) with that one (ADR 0005).
 #
 # Usage:
 #   logger = DataLogger()            # opens file, writes header
@@ -115,12 +114,9 @@ _HEADERS: list[str] = [
     "episode_bilateral_share",
     "episode_blink_confirm",
     "microsleep_withheld",
-    # Distraction
-    "head_pose_deviated",
+    # Head pose
     "pitch_delta",
     "yaw_delta",
-    "pose_timer_elapsed_s",
-    "pose_timer_fired",
     # Pose
     "pose_detected",
     # Events
@@ -129,7 +125,7 @@ _HEADERS: list[str] = [
     "event_reason",
 ]
 
-assert len(_HEADERS) == 52, f"Expected 52 columns, got {len(_HEADERS)}"
+assert len(_HEADERS) == 49, f"Expected 49 columns, got {len(_HEADERS)}"
 
 
 class DataLogger:
@@ -263,12 +259,9 @@ class DataLogger:
             f"{s.episode_bilateral_share:.3f}",
             f"{s.episode_blink_confirm:.3f}",
             s.microsleep_withheld,
-            # Distraction
-            int(s.head_pose_deviated),
+            # Head pose
             f"{s.pitch_delta:.2f}",
             f"{s.yaw_delta:.2f}",
-            f"{s.pose_timer_elapsed_s:.3f}",
-            int(s.pose_timer_fired),
             # Pose
             int(s.pose_detected),
             # Events

@@ -345,14 +345,16 @@ class Event:
         ISO-8601 timestamp of when the event was detected.
     event_type : str
         One of the ``constants.EVENT_TYPES``:
-        ``Distraction_Pose``, ``Fatigue``, ``Fatigue_Warning``,
-        ``Away``.
+        ``Distraction_Window``, ``Fatigue``, ``Fatigue_Warning``,
+        ``Away``, or ``Distraction_Pose`` (past sessions only: head-pose
+        distraction was removed, ADR 0005).
     duration : float
         Duration of the event in **seconds**.
     reason : str | None
-        Why the engine fired (e.g. ``'microsleep'``, ``'head_turn'``,
-        ``'face_lost'``).  ``None`` for event types whose engine gives
-        no reason (away).
+        Why the engine fired (e.g. ``'microsleep'``, the app for a
+        window distraction, or ``'head_turn'`` / ``'face_lost'`` on a
+        past head-pose event).  ``None`` for event types whose engine
+        gives no reason (away).
     label : str | None
         The user's verdict from the post-session review:
         ``EVENT_LABEL_CORRECT`` or ``EVENT_LABEL_FALSE_ALARM``.

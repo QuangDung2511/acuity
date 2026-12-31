@@ -1,4 +1,4 @@
-# Tests for the Settings tab: adapter status lines and focus rules.
+# Tests for the Settings tab: adapter status, focus rules, removed settings.
 # ─────────────────────────────────────────────────────────────────
 # Settings is where a user looks when the camera will not open, the
 # computer sleeps mid-focus or window tracking does nothing, so each
@@ -8,8 +8,11 @@
 # ─────────────────────────────────────────────────────────────────
 from __future__ import annotations
 
+import logging
+
 import pytest
-from PySide6.QtWidgets import QLabel, QPushButton
+from PySide6.QtCore import QSettings
+from PySide6.QtWidgets import QAbstractButton, QLabel, QPushButton
 
 from acuity.core.camera import CameraManager
 from acuity.core.focus_rules import FocusRule, rules_from_data
@@ -18,6 +21,7 @@ from acuity.system.foreground import ForegroundInfo, ForegroundProvider
 from acuity.ui.tabs import settings_tab
 from acuity.ui.tabs.settings_tab import SettingsTab
 from acuity.utils.config import ConfigManager
+from acuity.utils.constants import APP_NAME, APP_ORG
 
 
 @pytest.fixture()
@@ -139,6 +143,28 @@ def test_capturing_the_current_window_saves_the_rule_the_tracker_reads(
         lambda: rules_from_data(ConfigManager().get_json("focus_rules")) == [expected],
         timeout=2000,
     )
+
+
+def test_head_pose_settings_are_gone_and_old_values_are_ignored(qtbot, no_device_scan, caplog):
+    """Head-pose distraction is gone (ADR 0005), so Settings must not
+    offer its threshold or Desk Writing Mode: controls that do nothing.
+    A settings file saved by v0.1 still holds both values; Settings
+    opens over it without a warning.  The adapters' own warnings (on an
+    OS they don't support yet) are not about settings, so they are
+    left out."""
+    v01_file = QSettings(QSettings.Format.IniFormat, QSettings.Scope.UserScope, APP_ORG, APP_NAME)
+    v01_file.setValue("thresholds/head_pose_s", 45)
+    v01_file.setValue("features/desk_writing_mode", True)
+    v01_file.sync()
+
+    with caplog.at_level(logging.WARNING):
+        tab = SettingsTab()
+    qtbot.addWidget(tab)
+
+    shown = [w.text().lower() for w in tab.findChildren(QAbstractButton)]
+    shown += [w.text().lower() for w in tab.findChildren(QLabel)]
+    assert not [t for t in shown if "head pose" in t or "desk writing" in t]
+    assert [r for r in caplog.records if not r.name.startswith("acuity.system")] == []
 
 
 def test_unreadable_saved_rules_are_reported_where_the_user_edits_them(qtbot, no_device_scan):

@@ -5,8 +5,8 @@
 #      following the default output device
 #   2. Unit tests (AlertManager)  — dispatch routing for every
 #      alert mode × event type, mock tray + sound
-#   3. Integration                — real video + CV engines fire
-#      events that AlertManager dispatches (no live camera).  Needs
+#   3. Integration                — real video + the fatigue engine
+#      fire events that AlertManager dispatches (no live camera).  Needs
 #      the private video fixture, so it self-skips in CI.
 #
 # QtMultimedia can hang on some machines, so CI runs this file as its
@@ -40,7 +40,7 @@ from acuity.utils.constants import (
 
 
 def _make_event(
-    event_type: str = EVENT_DISTRACTION_POSE,
+    event_type: str = EVENT_DISTRACTION_WINDOW,
     reason: str = "",
     duration: float = 5.0,
 ) -> EventData:
@@ -224,19 +224,18 @@ class TestAlertManagerDispatch:
         """log_only mode must not send a notification or play a sound
         (intent: minimal disturbance — event is captured in logs only,
         the default for distractions)."""
-        event = _make_event(EVENT_DISTRACTION_POSE)
+        event = _make_event(EVENT_DISTRACTION_WINDOW)
         alert_mgr.handle_event(event)
 
         mock_tray.showMessage.assert_not_called()
         alert_mgr._sound_player.play.assert_not_called()
 
-    def test_log_only_applies_to_both_distraction_types(self, alert_mgr, mock_tray):
-        """Both Distraction_Pose and Distraction_Window must route
-        through the same 'distraction' alert category (intent:
-        single config key controls both triggers)."""
-        for event_type in (EVENT_DISTRACTION_POSE, EVENT_DISTRACTION_WINDOW):
-            event = _make_event(event_type)
-            alert_mgr.handle_event(event)
+    def test_head_pose_event_never_alerts(self, alert_mgr, mock_config, mock_tray):
+        """Head-pose distraction is gone (ADR 0005): a Distraction_Pose
+        event, which only past sessions hold, raises no alert even with
+        distraction alerts at their loudest."""
+        mock_config._defaults["alert_distraction"] = ALERT_NOTIFICATION_AND_SOUND
+        alert_mgr.handle_event(_make_event(EVENT_DISTRACTION_POSE, reason="head_turn"))
 
         mock_tray.showMessage.assert_not_called()
         alert_mgr._sound_player.play.assert_not_called()
@@ -268,8 +267,8 @@ class TestAlertManagerDispatch:
 
     def test_window_toast_names_the_app_and_duration(self, alert_mgr, mock_config, mock_tray):
         """A window distraction says which app pulled the user away and
-        for how long (intent: the user can tell it from a head-pose alert
-        at a glance, and the reason is only ever the app's file name)."""
+        for how long (intent: the user sees what pulled them away at a
+        glance, and the reason is only ever the app's file name)."""
         mock_config._defaults["alert_distraction"] = ALERT_NOTIFICATION_ONLY
         event = _make_event(EVENT_DISTRACTION_WINDOW, reason="chat.exe", duration=30.0)
         alert_mgr.handle_event(event)
@@ -319,13 +318,13 @@ class TestAlertManagerDispatch:
         """Changing alert mode mid-session must affect the next event
         (intent: Settings changes are live, no restart required)."""
         # Start with log_only for distraction — no sound.
-        event1 = _make_event(EVENT_DISTRACTION_POSE)
+        event1 = _make_event(EVENT_DISTRACTION_WINDOW)
         alert_mgr.handle_event(event1)
         alert_mgr._sound_player.play.assert_not_called()
 
         # Switch to sound_only — next event should play.
         mock_config._defaults["alert_distraction"] = ALERT_SOUND_ONLY
-        event2 = _make_event(EVENT_DISTRACTION_POSE)
+        event2 = _make_event(EVENT_DISTRACTION_WINDOW)
         alert_mgr.handle_event(event2)
         alert_mgr._sound_player.play.assert_called_once()
 
@@ -457,7 +456,6 @@ class TestAlertManagerAllEventTypes:
     @pytest.mark.parametrize(
         "event_type, expected_category",
         [
-            (EVENT_DISTRACTION_POSE, "distraction"),
             (EVENT_DISTRACTION_WINDOW, "distraction"),
             (EVENT_FATIGUE, "fatigue"),
             (EVENT_FATIGUE_WARNING, "fatigue_warning"),
@@ -499,103 +497,6 @@ class TestAlertManagerWithVideoFootage:
     No live camera is used — CameraManager reads from video.
     """
 
-    def test_distraction_events_from_video(self, qtbot, mock_config, private_video):
-        """Feed video through face mesh + distraction engine with a
-        low threshold, then verify AlertManager handles the resulting
-        events correctly with the configured alert mode.
-
-        Intent: end-to-end proof that real CV output → engine events
-        → AlertManager dispatch works with recorded footage.
-        """
-        import cv2
-
-        from acuity.core.calibration import CalibrationRunner
-        from acuity.core.distraction_engine import DistractionEngine
-        from acuity.core.face_mesh import FaceMeshAnalyzer
-        from acuity.core.pose_tracker import PoseAnalyzer
-        from acuity.core.presence import determine_presence
-
-        cap = cv2.VideoCapture(str(private_video))
-        assert cap.isOpened(), f"Cannot open test video: {private_video}"
-
-        fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
-
-        # Skip 3s pre-roll.
-        for _ in range(int(3 * fps)):
-            cap.read()
-
-        face_analyzer = FaceMeshAnalyzer()
-        pose_analyzer = PoseAnalyzer()
-
-        try:
-            # ── Phase 1: Calibrate from video ───────────────────
-            # 1.0 s, not 2.0 s: calibration runs on the wall clock, and without
-            # the pose model each frame is fast enough that 5 s of video can
-            # be read in under 2 s (as in test_distraction_engine.py).
-            cal_runner = CalibrationRunner(duration_s=1.0)
-            frames = 0
-            while not cal_runner.is_complete and frames < int(5 * fps):
-                ret, frame = cap.read()
-                if not ret:
-                    break
-                face = face_analyzer.process(frame)
-                cal_runner.feed(face)
-                frames += 1
-
-            assert cal_runner.is_complete
-            cal = cal_runner.result
-
-            # ── Phase 2: Track with distraction engine ──────────
-            events_collected = []
-
-            def on_distraction(event):
-                events_collected.append(event)
-
-            engine = DistractionEngine(
-                baseline_pitch=cal.baseline_pitch,
-                baseline_yaw=cal.baseline_yaw,
-                head_pose_threshold_s=2.0,  # low threshold
-                callback=on_distraction,
-            )
-
-            for _ in range(int(5 * fps)):
-                ret, frame = cap.read()
-                if not ret:
-                    break
-                face = face_analyzer.process(frame)
-                pose = pose_analyzer.process(frame)
-                presence = determine_presence(face, pose)
-                engine.update(face, presence)
-
-            # ── Phase 3: Feed events through AlertManager ───────
-            # Set distraction to sound_only so we can verify dispatch.
-            mock_config._defaults["alert_distraction"] = ALERT_SOUND_ONLY
-
-            mgr = AlertManager(tray_icon=None)
-            mgr._sound_player = MagicMock(spec=SoundPlayer)
-
-            for engine_event in events_collected:
-                event_data = EventData(
-                    event_type=engine_event.event_type,
-                    reason="",
-                    duration=engine_event.duration,
-                    timestamp=engine_event.timestamp,
-                )
-                mgr.handle_event(event_data)
-
-            # If any distraction events fired, sound should have played.
-            if events_collected:
-                assert mgr._sound_player.play.call_count == len(events_collected)
-                for call in mgr._sound_player.play.call_args_list:
-                    assert call[0][0] == "distraction"
-            # If no events fired (user was focused in the video),
-            # that's also valid — no dispatch is expected.
-
-        finally:
-            face_analyzer.close()
-            pose_analyzer.close()
-            cap.release()
-
     def test_fatigue_events_from_video(self, qtbot, mock_config, private_video):
         """Feed video through face mesh + fatigue engine, then verify
         AlertManager dispatches notification + sound for fatigue events.
@@ -625,7 +526,7 @@ class TestAlertManagerWithVideoFootage:
             # ── Calibrate ───────────────────────────────────────
             # 1.0 s, not 2.0 s: calibration runs on the wall clock, and without
             # the pose model each frame is fast enough that 5 s of video can
-            # be read in under 2 s (as in test_distraction_engine.py).
+            # be read in under 2 s.
             cal_runner = CalibrationRunner(duration_s=1.0)
             frames = 0
             while not cal_runner.is_complete and frames < int(5 * fps):
@@ -681,113 +582,6 @@ class TestAlertManagerWithVideoFootage:
                 assert mgr._sound_player.play.call_count == len(fatigue_events)
                 for call in mgr._sound_player.play.call_args_list:
                     assert call[0][0] == "fatigue"
-
-        finally:
-            face_analyzer.close()
-            pose_analyzer.close()
-            cap.release()
-
-    def test_mixed_events_from_full_pipeline(self, qtbot, mock_config, private_video):
-        """Run both engines against video footage simultaneously,
-        collect all events, then verify AlertManager routes each event
-        to the correct dispatch path.
-
-        Intent: full end-to-end integration — all engines + AlertManager
-        working together with recorded footage.
-        """
-        import cv2
-
-        from acuity.core.calibration import CalibrationRunner
-        from acuity.core.distraction_engine import DistractionEngine
-        from acuity.core.face_mesh import FaceMeshAnalyzer
-        from acuity.core.fatigue_engine import FatigueEngine
-        from acuity.core.pose_tracker import PoseAnalyzer
-        from acuity.core.presence import determine_presence
-
-        cap = cv2.VideoCapture(str(private_video))
-        assert cap.isOpened()
-
-        fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
-        for _ in range(int(3 * fps)):
-            cap.read()
-
-        face_analyzer = FaceMeshAnalyzer()
-        pose_analyzer = PoseAnalyzer()
-
-        try:
-            # ── Calibrate ───────────────────────────────────────
-            # 1.0 s, not 2.0 s: calibration runs on the wall clock, and without
-            # the pose model each frame is fast enough that 5 s of video can
-            # be read in under 2 s (as in test_distraction_engine.py).
-            cal_runner = CalibrationRunner(duration_s=1.0)
-            frames = 0
-            while not cal_runner.is_complete and frames < int(5 * fps):
-                ret, frame = cap.read()
-                if not ret:
-                    break
-                face = face_analyzer.process(frame)
-                cal_runner.feed(face)
-                frames += 1
-
-            assert cal_runner.is_complete
-            cal = cal_runner.result
-
-            # ── Build all engines ───────────────────────────────
-            all_events = []
-
-            distraction_engine = DistractionEngine(
-                baseline_pitch=cal.baseline_pitch,
-                baseline_yaw=cal.baseline_yaw,
-                head_pose_threshold_s=2.0,
-                callback=lambda e: all_events.append(
-                    EventData(e.event_type, "", e.duration, e.timestamp)
-                ),
-            )
-            fatigue_engine = FatigueEngine(
-                baseline_ear=cal.baseline_ear,
-                callback=lambda e: all_events.append(
-                    EventData(e.event_type, e.reason, e.duration, e.timestamp)
-                ),
-            )
-
-            # ── Process frames through all engines ──────────────
-            for _ in range(int(5 * fps)):
-                ret, frame = cap.read()
-                if not ret:
-                    break
-                face = face_analyzer.process(frame)
-                pose = pose_analyzer.process(frame)
-                presence = determine_presence(face, pose)
-
-                distraction_engine.update(face, presence)
-                fatigue_engine.update(face, presence)
-
-            # ── Configure AlertManager: each category differently ─
-            mock_config._defaults["alert_distraction"] = ALERT_LOG_ONLY
-            mock_config._defaults["alert_fatigue"] = ALERT_NOTIFICATION_AND_SOUND
-
-            mock_tray = MagicMock()
-            mock_tray.isSystemTrayAvailable.return_value = True
-
-            mgr = AlertManager(tray_icon=mock_tray)
-            mgr._sound_player = MagicMock(spec=SoundPlayer)
-
-            # ── Dispatch all events ─────────────────────────────
-            for event in all_events:
-                mgr.handle_event(event)
-
-            # ── Verify dispatch correctness ─────────────────────
-            # Distraction = log_only → no sound, no toast for those.
-            # Fatigue = notification+sound → both toast and sound.
-            fatigue_count = sum(1 for e in all_events if e.event_type == EVENT_FATIGUE)
-            expected_toasts = fatigue_count
-            expected_sounds = fatigue_count
-
-            assert mock_tray.showMessage.call_count == expected_toasts
-            assert mgr._sound_player.play.call_count == expected_sounds
-
-            # Regardless of events fired, no crash occurred and
-            # dispatch logic was exercised end-to-end.
 
         finally:
             face_analyzer.close()

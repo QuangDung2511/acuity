@@ -10,11 +10,13 @@
 #
 # Layout: two semi-transparent panels at the frame edges:
 #   • Left  — Presence badge, head-pose baselines, fatigue, legend
-#   • Right — Distraction (head pose) metrics
+#   • Right — Matrix head angles against their calibrated baselines
 #
 # The original's phone and posture sections, the phone bounding box
-# and the torso readout are gone with their detectors.  The pose
-# skeleton stays: the pose landmarker still feeds presence.
+# and the torso readout are gone with their detectors, and the
+# head-pose distraction timer and desk-writing row with that one
+# (ADR 0005).  The pose skeleton stays: the pose landmarker still
+# feeds presence.
 #
 # Panels are built through the _Panel layout helper: rows are queued
 # first, then rendered into a background box sized to the content.
@@ -789,11 +791,6 @@ class DebugOverlayRenderer:
             f"{snap.fatigue_cooldown_remaining:.1f}s",
             _COLOR_WARN if snap.fatigue_cooldown_remaining > 0 else _COLOR_DIM,
         )
-        p.kv(
-            "Desk writing",
-            "ON" if snap.desk_writing_mode else "off",
-            _COLOR_WARN if snap.desk_writing_mode else _COLOR_DIM,
-        )
 
         # ── Landmark legend ──────────────────────────────────────
         if self._show_landmarks:
@@ -820,40 +817,13 @@ class DebugOverlayRenderer:
         panel_x: int,
         panel_w: int,
     ) -> None:
-        """Distraction (head pose) metrics."""
+        """Matrix head angles against their calibrated baselines."""
         p = _Panel(panel_x, 0, panel_w)
 
-        # ── Distraction — head pose ──────────────────────────────
-        p.section(
-            "DISTRACTION: HEAD",
-            [("FIRED", _COLOR_ALERT)] if snap.pose_timer_fired else [],
-        )
-        p.kv(
-            "Deviated",
-            "YES" if snap.head_pose_deviated else "no",
-            _COLOR_ALERT if snap.head_pose_deviated else _COLOR_OK,
-        )
-        p.kv(
-            "Pitch d / tol",
-            f"{snap.head_pitch_delta_m:.1f} / {snap.head_pose_pitch_tolerance_deg:.0f}",
-            self._status_color(snap.head_pitch_delta_m, snap.head_pose_pitch_tolerance_deg),
-        )
-        p.kv(
-            "Yaw d / tol",
-            f"{snap.head_yaw_delta_m:.1f} / {snap.head_pose_yaw_tolerance_deg:.0f}",
-            self._status_color(snap.head_yaw_delta_m, snap.head_pose_yaw_tolerance_deg),
-        )
-        p.kv("Head m p / y", f"{snap.head_pitch_m:+.1f} / {snap.head_yaw_m:+.1f}")
-
-        pose_timer_color = self._status_color(
-            snap.pose_timer_elapsed_s, snap.pose_timer_threshold_s
-        )
-        p.kv(
-            "Timer",
-            f"{snap.pose_timer_elapsed_s:.1f}s / {snap.pose_timer_threshold_s:.0f}s",
-            pose_timer_color,
-        )
-        p.bar(snap.pose_timer_elapsed_s / max(snap.pose_timer_threshold_s, 0.001), pose_timer_color)
+        # ── Head pose (transformation matrix) ────────────────────
+        p.section("HEAD MATRIX (deg)")
+        p.kv("Live P / Y", f"{snap.head_pitch_m:+.1f} / {snap.head_yaw_m:+.1f}")
+        p.kv("Delta P / Y", f"{snap.head_pitch_delta_m:.1f} / {snap.head_yaw_delta_m:.1f}")
 
         p.render(frame)
 

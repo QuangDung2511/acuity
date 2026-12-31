@@ -2,8 +2,9 @@
 # ─────────────────────────────────────────────────────────────────
 # The numbers are tested in test_insights_metrics.py; these check the
 # widget wiring: every range draws, empty data shows empty states, the
-# theme switch works, a chart never swallows the scroll wheel, and the
-# ratings tiles show precision only from 5 ratings.
+# theme switch works, a chart never swallows the scroll wheel, the
+# ratings tiles show precision only from 5 ratings, and past head-pose
+# events still show.
 #
 # Runs headless (QT_QPA_PLATFORM=offscreen) against an isolated
 # DatabaseManager under ACUITY_DATA_DIR (tmp_path, set by conftest) with
@@ -147,6 +148,18 @@ def test_wheel_over_chart_is_not_consumed(tab):
     plot.wheelEvent(event)
     assert not event.isAccepted()
     assert plot.getPlotItem().getViewBox().viewRange() == before
+
+
+def test_past_head_pose_events_still_show_their_rate(qtbot, db, cfg):
+    """Head-pose distraction is gone (ADR 0005), but its past events are
+    the user's history: three of them over 75 min of focus still read
+    2.4 per focus hour, not a blank tile."""
+    for days_ago in (1, 2, 3):
+        _seed(days_ago, 15, 1500)
+    widget = InsightsTab()
+    qtbot.addWidget(widget)
+
+    assert widget._tile_pose_rate.value_text() == "2.4"
 
 
 def test_ratings_tile_shows_precision_from_five_ratings(qtbot, db, cfg):

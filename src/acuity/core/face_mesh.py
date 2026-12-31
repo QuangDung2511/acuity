@@ -7,8 +7,10 @@
 #   • Head pose estimation (pitch, yaw, roll) via cv2.solvePnP, for
 #     the fatigue engine, whose gates were tuned on these angles
 #   • Head pitch and yaw from the landmarker's facial transformation
-#     matrix, for the distraction engine: bounded pitch that never
-#     flips to the mirror solution and ignores head roll
+#     matrix: bounded pitch that never flips to the mirror solution and
+#     ignores head roll.  Logged and drawn in debug mode only; no
+#     detector reads them since head-pose distraction was removed
+#     (ADR 0005)
 #   • Face detection status
 #
 # Thread: CV worker (one analyzer per pipeline).
@@ -17,7 +19,6 @@
 #   - cv_pipeline.py   (per-frame face analysis)
 #   - calibration.py   (baseline EAR, MAR & head-pose collection)
 #   - fatigue_engine.py (EAR → blink / micro-sleep, MAR → yawning)
-#   - distraction_engine.py (matrix head pose → head-pose deviation)
 #
 # Reference landmarks (MediaPipe 478-point model):
 #   Left  eye:  [362, 385, 387, 263, 373, 380]
@@ -104,9 +105,9 @@ class FaceResult:
         would silently disable microsleep detection.
     head_pitch : float
         Head pitch (degrees) from the landmarker's facial transformation
-        matrix.  Positive = looking up, bounded to ±90°.  This is the
-        angle the distraction engine judges; ``pitch`` (solvePnP) stays
-        for the fatigue engine, whose gates were tuned on it.
+        matrix.  Positive = looking up, bounded to ±90°.  Logged and
+        drawn in debug mode only; ``pitch`` (solvePnP) is the angle the
+        fatigue engine reads, whose gates were tuned on it.
     head_yaw : float
         Head yaw (degrees) from the same matrix.  Positive = turned
         toward the image right, 0° facing the camera.
@@ -122,8 +123,8 @@ class FaceResult:
     face_detected: bool
     landmarks_px: np.ndarray | None = None  # (478, 2) float64, debug only
     blink_score: float | None = None  # mean eyeBlink blendshape
-    head_pitch: float = 0.0  # matrix pitch, distraction engine
-    head_yaw: float = 0.0  # matrix yaw, distraction engine
+    head_pitch: float = 0.0  # matrix pitch, debug only
+    head_yaw: float = 0.0  # matrix yaw, debug only
 
 
 # Sentinel returned when no face is detected in the frame.
@@ -353,8 +354,8 @@ class FaceMeshAnalyzer:
             # detect_for_video 9.08 ms -> 9.27 ms, p90 unchanged at 10.6 ms.
             # 0.19 ms against a ~33 ms frame budget.
             output_face_blendshapes=True,
-            # The transformation matrix is the distraction engine's head
-            # pose (head_pitch / head_yaw).  It is a by-product of the
+            # The transformation matrix gives head_pitch / head_yaw,
+            # logged and drawn in debug mode.  It is a by-product of the
             # landmark pass, so the landmarks, and with them every
             # fatigue input, are unchanged (replay gate byte-identical).
             output_facial_transformation_matrixes=True,
@@ -539,7 +540,7 @@ class FaceMeshAnalyzer:
 
         Falls back to (0.0, 0.0), the camera-facing reading, if the
         landmarker returned landmarks without a matrix, and warns once:
-        head-pose distraction is then blind for this analyzer.
+        the logged matrix angles then say nothing for this analyzer.
         """
         matrices = getattr(results, "facial_transformation_matrixes", None)
         if not matrices:
@@ -547,7 +548,7 @@ class FaceMeshAnalyzer:
                 self._warned_no_matrix = True
                 log.warning(
                     "Face landmarker returned no transformation matrix; "
-                    "head-pose distraction will read the head as facing the camera."
+                    "the logged head angles will read as facing the camera."
                 )
             return 0.0, 0.0
         return matrix_to_pitch_yaw_deg(np.asarray(matrices[0]))

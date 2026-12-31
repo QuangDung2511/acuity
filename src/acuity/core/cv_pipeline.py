@@ -17,7 +17,7 @@
 #
 # Signals:
 #   frame_ready(QImage)         — BGR frame converted to QImage
-#   event_detected(EventData)   — distraction / fatigue
+#   event_detected(EventData)   — fatigue
 #   face_lost()                 — presence entered ABSENT state
 #   calibration_progress(int)   — 0..100 during calibration phase
 #
@@ -30,11 +30,11 @@
 # (acuity.system.camera.open_source), so a test can substitute a
 # synthetic or recorded source without touching this file.
 #
-# Head pose: the distraction engine judges the matrix angles
-# (FaceResult.head_pitch / head_yaw) against the matrix baselines; the
-# fatigue engine keeps the solvePnP pitch it was tuned on.  The window
-# tracker's verdict reaches the distraction engine through
-# set_foreground_state, so an unfocused window pauses head pose.
+# Head pose: the fatigue engine reads the solvePnP pitch and yaw it was
+# tuned on.  The matrix angles (FaceResult.head_pitch / head_yaw) and
+# their baselines are only logged and drawn in debug mode: head pose
+# raises no distraction of its own (ADR 0005).  Distraction comes from
+# the window tracker, which runs on the GUI thread, not here.
 #
 # Port notes: the phone detector, posture engine and their
 # per-frame calls are gone.  The pose landmarker stays for presence and
@@ -55,10 +55,8 @@ from acuity.core.camera import CameraError, CameraManager
 from acuity.core.data_logger import DataLogger
 from acuity.core.debug_overlay import DebugOverlayRenderer
 from acuity.core.debug_snapshot import DebugSnapshot
-from acuity.core.distraction_engine import DistractionEngine, DistractionEvent
 from acuity.core.face_mesh import FaceMeshAnalyzer, FaceResult
 from acuity.core.fatigue_engine import FatigueEngine, FatigueEvent
-from acuity.core.foreground_state import ForegroundState
 from acuity.core.pose_tracker import PoseAnalyzer, PoseResult
 from acuity.core.presence import PresenceState, determine_presence
 from acuity.utils.angles import wrap_deg
@@ -87,8 +85,8 @@ class EventData:
     event_type : str
         One of the ``EVENT_*`` constants from ``constants.py``.
     reason : str
-        Sub-type detail (e.g. ``"microsleep"``; ``"head_turn"`` or
-        ``"face_lost"`` for head-pose distraction).
+        Sub-type detail (e.g. ``"microsleep"``, or the app's file name
+        for a window distraction).
     duration : float
         Duration in seconds at the moment the event fired.
     timestamp : float
@@ -151,24 +149,16 @@ class CVPipelineThread(QThread):
         self._pre_calibration = calibration_result
         self._running = False
         self._paused = False
-        # Edge detector for _paused, read only by the worker thread so the
-        # engine resets on entering a pause happen off the GUI thread.
-        self._was_paused = False
 
         # Populated on the worker thread during run().
         self._camera: CameraManager | None = None
         self._face_mesh: FaceMeshAnalyzer | None = None
         self._pose_tracker: PoseAnalyzer | None = None
-        self._distraction_engine: DistractionEngine | None = None
         self._fatigue_engine: FatigueEngine | None = None
 
         # Stored after calibration completes so _build_debug_snapshot()
         # can reference baselines during the tracking phase.
         self._cal_result: CalibrationResult | None = None
-
-        # Latest window-tracker verdict.  Kept here as well as on the
-        # engine because each focus block builds a fresh engine.
-        self._foreground_state: ForegroundState = ForegroundState.UNKNOWN
 
         # Presence tracking for face_lost signal.
         self._prev_presence: PresenceState = PresenceState.PRESENT
@@ -254,24 +244,6 @@ class CVPipelineThread(QThread):
         self._flip_horizontal = enabled
         log.debug("Camera flip set to %s.", enabled)
 
-    def set_desk_writing_mode(self, enabled: bool) -> None:
-        """Update desk-writing mode on the live distraction engine."""
-        if self._distraction_engine is not None:
-            self._distraction_engine.desk_writing_mode = enabled
-
-    def set_foreground_state(self, state: ForegroundState) -> None:
-        """Pass the window tracker's verdict to the distraction engine.
-
-        Safe to call from the GUI thread: both stores are plain
-        attributes, and the engine applies the pause on the worker
-        thread at its next update().  ``UNFOCUSED`` pauses the head-pose
-        timer; the other states let it run.  Remembered across focus
-        blocks, so the next block's engine starts with it.
-        """
-        self._foreground_state = state
-        if self._distraction_engine is not None:
-            self._distraction_engine.foreground_state = state
-
     def on_session_pause(self) -> None:
         """Forward session-pause notification to the fatigue engine."""
         if self._fatigue_engine:
@@ -311,15 +283,6 @@ class CVPipelineThread(QThread):
         else:
             self._overlay = None
             log.debug("Debug overlay disabled.")
-
-    def update_thresholds(
-        self,
-        *,
-        head_pose_s: float | None = None,
-    ) -> None:
-        """Live-update engine thresholds from the Settings UI."""
-        if head_pose_s is not None and self._distraction_engine is not None:
-            self._distraction_engine.head_pose_threshold_s = head_pose_s
 
     # ── QThread entry point ─────────────────────────────────────
 
@@ -442,25 +405,13 @@ class CVPipelineThread(QThread):
                 continue
 
             # While paused, drain frames to prevent camera buffer stalls
-            # but skip all analysis and signal emission.
-            #
-            # The distraction timer anchors its episodes to
-            # an absolute time.monotonic() value, so leaving them running
-            # across a pause makes the whole pause count as deviation: the
-            # first tracked frame after resume sees an elapsed/accumulated
-            # time far past the threshold and fires immediately.  Clearing
-            # them on the pause edge — on this thread, so it cannot
-            # interleave with an update() in flight — starts the episodes
-            # fresh on resume.  FatigueEngine is handled separately via
-            # on_session_pause/on_session_resume, which need the pause
-            # duration to decay the score rather than discard it.
+            # but skip all analysis and signal emission.  FatigueEngine
+            # hears of the pause through on_session_pause/on_session_resume,
+            # which need the pause duration to decay the score rather than
+            # discard it.
             if self._paused:
-                if not self._was_paused:
-                    self._was_paused = True
-                    self._distraction_engine.reset()
                 self._sleep_until(t_start)
                 continue
-            self._was_paused = False
 
             # ── Analyzers ───────────────────────────────────────
             face = self._face_mesh.process(frame)
@@ -479,7 +430,6 @@ class CVPipelineThread(QThread):
             self._prev_presence = presence
 
             # ── Engines ─────────────────────────────────────────
-            self._distraction_engine.update(face, presence)
             self._fatigue_engine.update(
                 face,
                 presence,
@@ -531,20 +481,10 @@ class CVPipelineThread(QThread):
         self._camera.open(self._device_index)
 
     def _init_engines(self, cal: CalibrationResult) -> None:
-        """Create the two detection engines using calibration baselines."""
-        cfg = ConfigManager()
-
+        """Create the fatigue engine using calibration baselines."""
         # Persist for _build_debug_snapshot() during tracking.
         self._cal_result = cal
 
-        self._distraction_engine = DistractionEngine(
-            baseline_pitch=cal.baseline_head_pitch_m,
-            baseline_yaw=cal.baseline_head_yaw_m,
-            head_pose_threshold_s=cfg.get_float("head_pose_threshold"),
-            desk_writing_mode=cfg.get_bool("desk_writing_mode"),
-            callback=self._on_distraction,
-        )
-        self._distraction_engine.foreground_state = self._foreground_state
         self._fatigue_engine = FatigueEngine(
             baseline_ear=cal.baseline_ear,
             baseline_ear_std=cal.baseline_ear_std,
@@ -552,7 +492,7 @@ class CVPipelineThread(QThread):
             baseline_mar_std=cal.baseline_mar_std,
             callback=self._on_fatigue,
         )
-        log.info("Detection engines initialised.")
+        log.info("Fatigue engine initialised.")
 
     # ── Debug snapshot builder ──────────────────────────
 
@@ -577,11 +517,10 @@ class CVPipelineThread(QThread):
             Fused :class:`~acuity.core.presence.PresenceState`.
         """
         cal = self._cal_result
-        de = self._distraction_engine
         fe = self._fatigue_engine
 
-        # Guard: if engines aren't ready yet, return empty snapshot.
-        if cal is None or de is None or fe is None:
+        # Guard: if the engine isn't ready yet, return empty snapshot.
+        if cal is None or fe is None:
             return DebugSnapshot(presence=presence.name)
 
         # Smoothed EAR from the fatigue engine's internal buffer.
@@ -595,8 +534,7 @@ class CVPipelineThread(QThread):
         # on, so the CSV can tell a squint from a real closure.
         eyes_shut = fe.debug_ear_observed and smoothed_ear < fe.shut_threshold
 
-        # What the distraction engine judges: matrix angles against the
-        # matrix baselines.
+        # Matrix angles against the matrix baselines, for the overlay.
         head_pitch_delta = abs(wrap_deg(face.head_pitch - cal.baseline_head_pitch_m))
         head_yaw_delta = abs(wrap_deg(face.head_yaw - cal.baseline_head_yaw_m))
 
@@ -619,25 +557,13 @@ class CVPipelineThread(QThread):
             baseline_yaw=cal.baseline_yaw,
             baseline_ear=cal.baseline_ear,
             baseline_ear_std=cal.baseline_ear_std,
-            # ── Distraction — head pose (matrix angles) ───────────
-            head_pose_deviated=(
-                head_pitch_delta > de.debug_head_pose_pitch_tolerance_deg
-                or head_yaw_delta > de.debug_head_pose_yaw_tolerance_deg
-            )
-            if face.face_detected
-            else False,
+            # ── Head pose (matrix angles) ─────────────────────────
             head_pitch_delta_m=head_pitch_delta,
             head_yaw_delta_m=head_yaw_delta,
             # solvePnP deltas: the replay tool recovers the fatigue
             # baseline from pitch ± pitch_delta, so these stay PnP.
             pitch_delta=abs(wrap_deg(face.pitch - cal.baseline_pitch)),
             yaw_delta=abs(wrap_deg(face.yaw - cal.baseline_yaw)),
-            head_pose_pitch_tolerance_deg=de.debug_head_pose_pitch_tolerance_deg,
-            head_pose_yaw_tolerance_deg=de.debug_head_pose_yaw_tolerance_deg,
-            pose_timer_elapsed_s=de.pose_elapsed_s,
-            pose_timer_threshold_s=de.head_pose_threshold_s,
-            pose_timer_fired=de.debug_pose_fired,
-            desk_writing_mode=de.desk_writing_mode,
             # ── Fatigue ───────────────────────────────────────────
             pitch_gated=fe.debug_pitch_gated,
             ear_suppressed=fe.debug_ear_suppressed,
@@ -676,38 +602,6 @@ class CVPipelineThread(QThread):
         )
 
     # ── Engine callbacks → signal emission ──────────────────────
-
-    def _on_distraction(self, event: DistractionEvent) -> None:
-        detail = ""
-        if self._debug_mode and self._distraction_engine is not None:
-            face = self._last_face
-            de = self._distraction_engine
-            if face is not None and face.face_detected:
-                pitch_d = abs(wrap_deg(face.head_pitch - de.debug_baseline_pitch))
-                yaw_d = abs(wrap_deg(face.head_yaw - de.debug_baseline_yaw))
-                detail = (
-                    f"head_pitch_m={face.head_pitch:.1f}° (Δ{pitch_d:.1f}°), "
-                    f"head_yaw_m={face.head_yaw:.1f}° (Δ{yaw_d:.1f}°), "
-                    f"elapsed={event.duration:.1f}s"
-                )
-            else:
-                detail = f"elapsed={event.duration:.1f}s (face not detected)"
-        self.event_detected.emit(
-            EventData(
-                event_type=event.event_type,
-                reason=event.reason,
-                duration=event.duration,
-                timestamp=event.timestamp,
-                debug_detail=detail,
-            )
-        )
-        self._last_event = EventData(
-            event_type=event.event_type,
-            reason=event.reason,
-            duration=event.duration,
-            timestamp=event.timestamp,
-            debug_detail=detail,
-        )
 
     def _on_fatigue(self, event: FatigueEvent) -> None:
         detail = ""
@@ -751,7 +645,6 @@ class CVPipelineThread(QThread):
         if self._pose_tracker is not None:
             self._pose_tracker.close()
             self._pose_tracker = None
-        self._distraction_engine = None
         self._fatigue_engine = None
         if self._data_logger is not None:
             self._data_logger.close()

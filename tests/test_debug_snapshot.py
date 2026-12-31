@@ -38,7 +38,7 @@ def _make_face(
     """Minimal FaceResult stand-in (namespace object).
 
     ``pitch`` / ``yaw`` are the solvePnP angles; ``head_pitch`` /
-    ``head_yaw`` the matrix angles the distraction engine judges.
+    ``head_yaw`` the matrix angles.
     """
     m = MagicMock()
     m.face_detected = face_detected
@@ -85,24 +85,6 @@ def _make_cal(
     return m
 
 
-def _make_distraction_engine(
-    head_pose_pitch_tolerance_deg: float = 20.0,
-    head_pose_yaw_tolerance_deg: float = 15.0,
-    pose_elapsed_s: float = 3.5,
-    head_pose_threshold_s: float = 15.0,
-    pose_fired: bool = False,
-    desk_writing_mode: bool = False,
-):
-    m = MagicMock()
-    m.debug_head_pose_pitch_tolerance_deg = head_pose_pitch_tolerance_deg
-    m.debug_head_pose_yaw_tolerance_deg = head_pose_yaw_tolerance_deg
-    m.pose_elapsed_s = pose_elapsed_s
-    m.head_pose_threshold_s = head_pose_threshold_s
-    m.debug_pose_fired = pose_fired
-    m.desk_writing_mode = desk_writing_mode
-    return m
-
-
 def _make_fatigue_engine(
     blink_threshold: float = 0.25,
     smoothed_ear: float = 0.32,
@@ -130,7 +112,6 @@ def _make_fatigue_engine(
 
 def _make_pipeline_with_engines(
     cal=None,
-    distraction=None,
     fatigue=None,
 ):
     """Create a CVPipelineThread instance with engines injected directly.
@@ -149,7 +130,6 @@ def _make_pipeline_with_engines(
 
     # Inject state without calling __init__ (avoids Qt/camera setup).
     pipeline._cal_result = cal
-    pipeline._distraction_engine = distraction
     pipeline._fatigue_engine = fatigue
     return pipeline
 
@@ -197,7 +177,6 @@ class TestSnapshotGuardEnginesNotReady:
         """If _cal_result is None, return an empty snapshot."""
         pipeline = _make_pipeline_with_engines(
             cal=None,
-            distraction=_make_distraction_engine(),
             fatigue=_make_fatigue_engine(),
         )
         snapshot = pipeline._build_debug_snapshot(
@@ -211,10 +190,9 @@ class TestSnapshotGuardEnginesNotReady:
         assert snapshot.blink_threshold == 0.0
 
     def test_returns_snapshot_when_all_engines_none(self):
-        """All three guards fail → minimal snapshot."""
+        """Both guards fail → minimal snapshot."""
         pipeline = _make_pipeline_with_engines(
             cal=None,
-            distraction=None,
             fatigue=None,
         )
         snapshot = pipeline._build_debug_snapshot(
@@ -224,12 +202,11 @@ class TestSnapshotGuardEnginesNotReady:
         )
         assert snapshot.presence == "ABSENT"
 
-    def test_returns_snapshot_when_distraction_engine_none(self):
-        """Only distraction engine missing → guard fires."""
+    def test_returns_snapshot_when_fatigue_engine_none(self):
+        """Only the fatigue engine missing → guard fires."""
         pipeline = _make_pipeline_with_engines(
             cal=_make_cal(),
-            distraction=None,
-            fatigue=_make_fatigue_engine(),
+            fatigue=None,
         )
         snapshot = pipeline._build_debug_snapshot(
             face=_make_face(),
@@ -253,7 +230,6 @@ class TestSnapshotPresenceField:
     def test_presence_name(self, state):
         pipeline = _make_pipeline_with_engines(
             cal=_make_cal(),
-            distraction=_make_distraction_engine(),
             fatigue=_make_fatigue_engine(),
         )
         s = pipeline._build_debug_snapshot(
@@ -273,7 +249,6 @@ class TestSnapshotFaceMeshFields:
         )
         pipeline = _make_pipeline_with_engines(
             _make_cal(),
-            _make_distraction_engine(),
             _make_fatigue_engine(),
         )
         s = pipeline._build_debug_snapshot(face, _make_pose(), PresenceState.PRESENT)
@@ -289,13 +264,10 @@ class TestSnapshotFaceMeshFields:
         face = _make_face(face_detected=False, ear_avg=0.0, pitch=0.0, yaw=0.0)
         pipeline = _make_pipeline_with_engines(
             _make_cal(),
-            _make_distraction_engine(),
             _make_fatigue_engine(),
         )
         s = pipeline._build_debug_snapshot(face, _make_pose(), PresenceState.PRESENT_NO_FACE)
         assert s.face_detected is False
-        # head_pose_deviated must be False when face not detected.
-        assert s.head_pose_deviated is False
 
 
 class TestSnapshotCalibrationBaselines:
@@ -310,7 +282,6 @@ class TestSnapshotCalibrationBaselines:
         )
         pipeline = _make_pipeline_with_engines(
             cal,
-            _make_distraction_engine(),
             _make_fatigue_engine(),
         )
         s = pipeline._build_debug_snapshot(
@@ -324,63 +295,31 @@ class TestSnapshotCalibrationBaselines:
         assert s.baseline_ear_std == pytest.approx(0.025)
 
 
-class TestSnapshotHeadPoseDeviation:
-    """head_pose_deviated mirrors what the distraction engine judges: the
-    matrix angles against the matrix baselines, never the solvePnP ones."""
+class TestSnapshotHeadPoseDeltas:
+    """The overlay's head deltas are the matrix angles against the matrix
+    baselines, never the solvePnP ones."""
 
-    def test_deviated_when_pitch_exceeds_tolerance(self):
-        """pitch delta = |10 - 2| = 8 > tolerance 5 → deviated."""
+    def test_matrix_deltas_are_against_the_matrix_baselines(self):
+        """pitch delta = |10 - 2| = 8, yaw delta = |15 - 0| = 15."""
         cal = _make_cal(baseline_head_pitch_m=2.0, baseline_head_yaw_m=0.0)
-        de = _make_distraction_engine(head_pose_pitch_tolerance_deg=5.0)
-        face = _make_face(head_pitch=10.0, head_yaw=0.0)
-        pipeline = _make_pipeline_with_engines(cal, de, _make_fatigue_engine())
+        face = _make_face(head_pitch=10.0, head_yaw=15.0)
+        pipeline = _make_pipeline_with_engines(cal, _make_fatigue_engine())
         s = pipeline._build_debug_snapshot(
             face,
             _make_pose(),
             PresenceState.PRESENT,
         )
-        assert s.head_pose_deviated is True
         assert s.head_pitch_delta_m == pytest.approx(8.0)
-
-    def test_not_deviated_when_within_tolerance(self):
-        """pitch delta = |4 - 2| = 2 < tolerance 5 → not deviated."""
-        cal = _make_cal(baseline_head_pitch_m=2.0, baseline_head_yaw_m=0.0)
-        de = _make_distraction_engine(
-            head_pose_pitch_tolerance_deg=5.0, head_pose_yaw_tolerance_deg=5.0
-        )
-        face = _make_face(head_pitch=4.0, head_yaw=0.0)
-        pipeline = _make_pipeline_with_engines(cal, de, _make_fatigue_engine())
-        s = pipeline._build_debug_snapshot(
-            face,
-            _make_pose(),
-            PresenceState.PRESENT,
-        )
-        assert s.head_pose_deviated is False
-
-    def test_deviated_on_yaw_alone(self):
-        """yaw delta alone can trigger deviation."""
-        cal = _make_cal(baseline_head_pitch_m=0.0, baseline_head_yaw_m=0.0)
-        de = _make_distraction_engine(head_pose_yaw_tolerance_deg=10.0)
-        face = _make_face(head_pitch=0.0, head_yaw=15.0)
-        pipeline = _make_pipeline_with_engines(cal, de, _make_fatigue_engine())
-        s = pipeline._build_debug_snapshot(
-            face,
-            _make_pose(),
-            PresenceState.PRESENT,
-        )
-        assert s.head_pose_deviated is True
         assert s.head_yaw_delta_m == pytest.approx(15.0)
 
-    def test_mirror_flip_pnp_pitch_does_not_mark_deviation(self):
+    def test_mirror_flip_pnp_pitch_does_not_move_the_matrix_delta(self):
         """A solvePnP pitch on the mirror solution (-167°) must not show
-        as deviated on the overlay or in the CSV when the matrix angle,
-        which the engine judges, sits at baseline."""
+        as a large head delta on the overlay when the matrix angle sits
+        at baseline."""
         cal = _make_cal(baseline_pitch=2.0, baseline_head_pitch_m=-2.0, baseline_head_yaw_m=1.0)
-        de = _make_distraction_engine()
         face = _make_face(pitch=-167.0, head_pitch=-2.0, head_yaw=1.0)
-        pipeline = _make_pipeline_with_engines(cal, de, _make_fatigue_engine())
+        pipeline = _make_pipeline_with_engines(cal, _make_fatigue_engine())
         s = pipeline._build_debug_snapshot(face, _make_pose(), PresenceState.PRESENT)
-        assert s.head_pose_deviated is False
         assert s.head_pitch_delta_m == pytest.approx(0.0)
         assert (s.pitch, s.head_pitch_m) == (pytest.approx(-167.0), pytest.approx(-2.0))
 
@@ -391,9 +330,7 @@ class TestSnapshotHeadPoseDeviation:
         fatigue engine against a wrong baseline."""
         cal = _make_cal(baseline_pitch=2.0, baseline_yaw=-1.0)
         face = _make_face(pitch=9.0, yaw=3.0, head_pitch=-40.0, head_yaw=30.0)
-        pipeline = _make_pipeline_with_engines(
-            cal, _make_distraction_engine(), _make_fatigue_engine()
-        )
+        pipeline = _make_pipeline_with_engines(cal, _make_fatigue_engine())
         s = pipeline._build_debug_snapshot(face, _make_pose(), PresenceState.PRESENT)
         assert s.pitch_delta == pytest.approx(7.0)
         assert s.yaw_delta == pytest.approx(4.0)
@@ -415,7 +352,6 @@ class TestSnapshotFatigueFields:
         )
         pipeline = _make_pipeline_with_engines(
             _make_cal(),
-            _make_distraction_engine(),
             fe,
         )
         s = pipeline._build_debug_snapshot(
@@ -437,7 +373,6 @@ class TestSnapshotFatigueFields:
         fe = _make_fatigue_engine(blink_threshold=0.25, smoothed_ear=0.18)
         pipeline = _make_pipeline_with_engines(
             _make_cal(),
-            _make_distraction_engine(),
             fe,
         )
         s = pipeline._build_debug_snapshot(
@@ -451,7 +386,6 @@ class TestSnapshotFatigueFields:
         fe = _make_fatigue_engine(blink_threshold=0.25, smoothed_ear=0.34)
         pipeline = _make_pipeline_with_engines(
             _make_cal(),
-            _make_distraction_engine(),
             fe,
         )
         s = pipeline._build_debug_snapshot(
