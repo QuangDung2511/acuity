@@ -1,7 +1,8 @@
 # Settings Tab — alert config, thresholds, camera, audio, theme.
 # ─────────────────────────────────────────────────────────────────
 # Implements every user-configurable setting: camera device, per-category
-# alert behaviour and audio, the away threshold, theme and the debug
+# alert behaviour and audio, what to ask at each rest (event review,
+# sleepiness rating), the away threshold, theme and the debug
 # overlay, and the "Focus windows" group: window tracking
 # on/off, the focus rules (typed, or captured from the window in front),
 # its threshold and title logging.  Also shows whether the camera,
@@ -242,6 +243,17 @@ class SettingsTab(QWidget):
         )
         self._review_events_cb.toggled.connect(self._on_review_events_toggled)
         layout.addWidget(self._review_events_cb)
+
+        # ── Sleepiness rating (the fatigue model's reference) ─────
+        self._sleepiness_rating_cb = QCheckBox("Ask me how sleepy I was at each rest")
+        self._sleepiness_rating_cb.setToolTip(
+            "At each rest and at session end, rate how sleepy you were in "
+            "the focus block just ended, from 1 (extremely alert) to 9 "
+            "(fighting sleep). One click, or Skip. The ratings stay on "
+            "this computer."
+        )
+        self._sleepiness_rating_cb.toggled.connect(self._on_sleepiness_rating_toggled)
+        layout.addWidget(self._sleepiness_rating_cb)
 
         return group
 
@@ -821,6 +833,7 @@ class SettingsTab(QWidget):
 
         # ── Event review ──────────────────────────────────────────
         self._review_events_cb.setChecked(cfg.get_bool("review_events"))
+        self._sleepiness_rating_cb.setChecked(cfg.get_bool("ask_sleepiness_rating"))
 
         # ── Fluid Fatigue Rest Behaviour ─────────────────────────
         fatigue_beh = cfg.get_str("fatigue_rest_behaviour")
@@ -918,6 +931,11 @@ class SettingsTab(QWidget):
         """Persist; MainWindow reads it when each review would open."""
         self._cfg.set("review_events", checked)
         log.debug("Review events: %s", checked)
+
+    def _on_sleepiness_rating_toggled(self, checked: bool) -> None:
+        """Persist; MainWindow reads it when each rating would open."""
+        self._cfg.set("ask_sleepiness_rating", checked)
+        log.debug("Ask sleepiness rating: %s", checked)
 
     # ── Focus windows ──────────────────────────────────────────────
 

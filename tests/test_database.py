@@ -114,6 +114,59 @@ class TestEventLabel:
             queries.set_event_label(1, "maybe")
 
 
+class TestSleepinessRating:
+    def test_a_rating_is_stored_with_its_block_and_the_time_asked(self, db):
+        """The ratings are the reference the fatigue model is checked
+        against, block by block, so each must come back tied to the block
+        it describes and to when the user was asked."""
+        sid = queries.create_session(start_time="2015-10-22T10:00:00")
+        first = _closed_block(sid, 1, "2015-10-22T10:00:00", 1500)
+        second = _closed_block(sid, 2, "2015-10-22T10:30:00", 1500)
+        other_sid = queries.create_session(start_time="2015-10-23T10:00:00")
+        other = _closed_block(other_sid, 1, "2015-10-23T10:00:00", 1500)
+
+        queries.save_sleepiness_rating(first, 3, asked_at="2015-10-22T10:25:04")
+        queries.save_sleepiness_rating(second, 8, asked_at="2015-10-22T10:55:31")
+        queries.save_sleepiness_rating(other, 5, asked_at="2015-10-23T10:25:00")
+
+        assert [
+            (r.block_id, r.rating, r.asked_at)
+            for r in queries.get_sleepiness_ratings_for_session(sid)
+        ] == [
+            (first, 3, "2015-10-22T10:25:04"),
+            (second, 8, "2015-10-22T10:55:31"),
+        ]
+
+    def test_a_database_from_before_ratings_opens_and_takes_one(self, db):
+        """A user upgrading keeps their database file, which has no ratings
+        table yet: it must still open, keep its history, and store the
+        first rating."""
+        sid = queries.create_session(start_time="2015-10-22T10:00:00")
+        bid = _closed_block(sid, 1, "2015-10-22T10:00:00", 1500)
+        with db.connection:
+            db.connection.execute("DROP TABLE SleepinessRatings;")
+        db.close()
+
+        reopened = DatabaseManager()
+        reopened.connect()
+        try:
+            with patch("acuity.db.queries.get_db", return_value=reopened):
+                assert queries.get_session(sid) is not None
+                queries.save_sleepiness_rating(bid, 6, asked_at="2015-10-22T10:25:00")
+                assert [r.rating for r in queries.get_sleepiness_ratings_for_session(sid)] == [6]
+        finally:
+            reopened.close()
+
+    @pytest.mark.parametrize("rating", [0, 10])
+    def test_a_point_off_the_scale_is_refused(self, db, rating):
+        """The scale runs 1 to 9; anything else is a bug upstream and must
+        not land in the reference data as if the user had said it."""
+        sid = queries.create_session(start_time="2015-10-22T10:00:00")
+        bid = _closed_block(sid, 1, "2015-10-22T10:00:00", 1500)
+        with pytest.raises(ValueError):
+            queries.save_sleepiness_rating(bid, rating, asked_at="2015-10-22T10:25:00")
+
+
 # ════════════════════════════════════════════════════════════════
 #  INSIGHTS QUERIES
 # ════════════════════════════════════════════════════════════════

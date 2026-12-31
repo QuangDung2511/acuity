@@ -1,15 +1,17 @@
-# ORM-style dataclasses for Sessions, FocusBlocks, Rests, and Events.
+# ORM-style dataclasses for Sessions, FocusBlocks, Rests, Events, SleepinessRatings.
 # ─────────────────────────────────────────────────────────────────
 # Each dataclass mirrors its SQLite table 1:1.
 #
-#   Session    ↔  Sessions table
-#   FocusBlock ↔  FocusBlocks table
-#   Rest       ↔  Rests table
-#   Event      ↔  Events table
+#   Session           ↔  Sessions table
+#   FocusBlock        ↔  FocusBlocks table
+#   Rest              ↔  Rests table
+#   Event             ↔  Events table
+#   SleepinessRating  ↔  SleepinessRatings table
 #
 # Factory methods:
 #   • from_row(sqlite3.Row) → hydrate from a SELECT result
 #   • to_insert_tuple()     → values tuple for parameterised INSERT
+#     (not on SleepinessRating: its one INSERT takes plain arguments)
 #
 # Thread: any.  Plain data, no I/O.
 # ─────────────────────────────────────────────────────────────────
@@ -416,4 +418,46 @@ class Event:
             f"<Event id={self.event_id} session={self.session_id} "
             f"block={self.block_id} type={self.event_type} "
             f"dur={self.duration:.1f}s>"
+        )
+
+
+# ════════════════════════════════════════════════════════════════
+#  SLEEPINESS RATING
+# ════════════════════════════════════════════════════════════════
+
+
+@dataclass
+class SleepinessRating:
+    """The user's own answer to how sleepy they were in one focus block.
+
+    Asked at the rest that follows the block, or at session end for the
+    last block, when the ask_sleepiness_rating setting is on.  It is the
+    reference the fatigue model is judged against, not an input to it.
+
+    Attributes
+    ----------
+    rating_id : int | None
+        Auto-assigned by SQLite; ``None`` before INSERT.
+    block_id : int
+        Foreign key to the :class:`FocusBlock` the rating describes.
+    rating : int
+        The Karolinska Sleepiness Scale point, 1 (extremely alert) to
+        9 (extremely sleepy, fighting sleep).
+    asked_at : str
+        ISO-8601 timestamp of when the prompt opened.
+    """
+
+    rating_id: int | None = field(default=None)
+    block_id: int = field(default=0)
+    rating: int = field(default=0)
+    asked_at: str = field(default="")
+
+    @classmethod
+    def from_row(cls, row) -> SleepinessRating:
+        """Create a SleepinessRating from a ``sqlite3.Row`` or dict-like mapping."""
+        return cls(
+            rating_id=row["rating_id"],
+            block_id=row["block_id"],
+            rating=row["rating"],
+            asked_at=row["asked_at"],
         )

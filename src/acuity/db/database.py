@@ -16,7 +16,10 @@
 #     (ACUITY_DATA_DIR overrides it), resolved when the manager is
 #     created, so tests can point it at a tmp path.
 #   • No migrations: this schema started fresh with the open-source
-#     port, so every column is in its CREATE TABLE.
+#     port, so every column is in its CREATE TABLE.  Data added later
+#     gets a table of its own (SleepinessRatings), never a column on an
+#     existing one: CREATE TABLE IF NOT EXISTS then adds it to a user's
+#     existing file on the next start.
 # ─────────────────────────────────────────────────────────────────
 from __future__ import annotations
 
@@ -32,6 +35,7 @@ log = get_logger(__name__)
 
 # ── SQL: Schema Definition ─────────────────────────────────────
 # Tables: Sessions → FocusBlocks → Events
+#                                → SleepinessRatings
 #                  → Rests
 
 _CREATE_SESSIONS_TABLE = """\
@@ -89,6 +93,18 @@ CREATE TABLE IF NOT EXISTS Events (
     FOREIGN KEY (session_id) REFERENCES Sessions(session_id)
         ON DELETE CASCADE,
     FOREIGN KEY (block_id)   REFERENCES FocusBlocks(block_id)
+        ON DELETE CASCADE
+);
+"""
+
+_CREATE_SLEEPINESS_RATINGS_TABLE = """\
+CREATE TABLE IF NOT EXISTS SleepinessRatings (
+    rating_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    block_id  INTEGER NOT NULL,          -- the focus block the rating describes
+    rating    INTEGER NOT NULL           -- Karolinska Sleepiness Scale point
+              CHECK (rating BETWEEN 1 AND 9),
+    asked_at  TEXT    NOT NULL,          -- ISO-8601: when the prompt opened
+    FOREIGN KEY (block_id) REFERENCES FocusBlocks(block_id)
         ON DELETE CASCADE
 );
 """
@@ -181,6 +197,7 @@ class DatabaseManager:
             self._conn.execute(_CREATE_FOCUS_BLOCKS_TABLE)
             self._conn.execute(_CREATE_RESTS_TABLE)
             self._conn.execute(_CREATE_EVENTS_TABLE)
+            self._conn.execute(_CREATE_SLEEPINESS_RATINGS_TABLE)
             for idx_sql in _CREATE_INDEXES:
                 self._conn.execute(idx_sql)
         log.debug("Schema verified / created.")

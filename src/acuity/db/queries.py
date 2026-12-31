@@ -1,4 +1,4 @@
-# All INSERT / SELECT queries (sessions, focus blocks, rests, events, aggregations).
+# All INSERT / SELECT queries (sessions, blocks, rests, events, ratings, aggregations).
 # ─────────────────────────────────────────────────────────────────
 # Every public function acquires the connection from DatabaseManager
 # and returns typed model objects or plain dicts for aggregations.
@@ -12,7 +12,7 @@ from __future__ import annotations
 from datetime import date, datetime, timedelta
 
 from acuity.db.database import get_db
-from acuity.db.models import Event, FocusBlock, Rest, Session
+from acuity.db.models import Event, FocusBlock, Rest, Session, SleepinessRating
 from acuity.utils.constants import (
     EVENT_LABEL_CORRECT,
     EVENT_LABEL_FALSE_ALARM,
@@ -531,6 +531,52 @@ def get_events_in_range(
             .fetchall()
         )
     return [Event.from_row(r) for r in rows]
+
+
+# ════════════════════════════════════════════════════════════════
+#  SLEEPINESS RATING QUERIES
+# ════════════════════════════════════════════════════════════════
+
+
+def save_sleepiness_rating(block_id: int, rating: int, asked_at: str) -> int:
+    """Store the user's sleepiness rating for a focus block; return its id.
+
+    Parameters
+    ----------
+    block_id : int
+        The focus block the rating describes.
+    rating : int
+        Karolinska Sleepiness Scale point, 1–9.
+    asked_at : str
+        ISO-8601 timestamp of when the prompt opened.  Required rather
+        than defaulted to now, since the answer may come later.
+    """
+    if not 1 <= rating <= 9:
+        raise ValueError(f"Sleepiness rating must be 1-9, got {rating!r}")
+    conn = get_db().connection
+    with conn:
+        cursor = conn.execute(
+            "INSERT INTO SleepinessRatings (block_id, rating, asked_at) VALUES (?, ?, ?);",
+            (block_id, rating, asked_at),
+        )
+    rating_id = cursor.lastrowid
+    log.info("Sleepiness rating saved: block=%d rating=%d", block_id, rating)
+    return rating_id
+
+
+def get_sleepiness_ratings_for_session(session_id: int) -> list[SleepinessRating]:
+    """Return the ratings of a session's blocks, in the order they were asked."""
+    rows = (
+        get_db()
+        .connection.execute(
+            "SELECT r.* FROM SleepinessRatings r "
+            "JOIN FocusBlocks b ON b.block_id = r.block_id "
+            "WHERE b.session_id = ? ORDER BY r.asked_at, r.rating_id;",
+            (session_id,),
+        )
+        .fetchall()
+    )
+    return [SleepinessRating.from_row(r) for r in rows]
 
 
 # ════════════════════════════════════════════════════════════════

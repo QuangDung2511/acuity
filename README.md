@@ -31,6 +31,7 @@ If you would rather not trust a prebuilt binary, the source is all here: install
 - **Everything runs on your computer.** Acuity makes no network calls. Video frames are analysed in memory and never saved.
 - **What is stored** (in your user data folder, e.g. `%APPDATA%\Acuity` on Windows):
   - a local database of sessions, focus blocks, rests and detected events (type, time, the detector's reason, and your rating if you give one);
+  - if you turn on "Ask me how sleepy I was at each rest", your 1–9 sleepiness rating for each focus block and when you were asked;
   - for window tracking, the *app name* only (e.g. `chrome.exe`). Window titles are never stored unless you turn on "log window titles";
   - in debug mode only, per-frame numeric measurements (eye openness, head angles, scores) as CSV. These contain no images.
 - Delete that folder and every trace of Acuity's data is gone.

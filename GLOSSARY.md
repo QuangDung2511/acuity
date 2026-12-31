@@ -85,7 +85,7 @@ _Avoid_: highlight, border, overlay (the glow and the countdown bar are two thin
 ## Fatigue
 
 **Sleepiness rating**:
-The user's own answer, at a rest, to how sleepy they were in the focus block just ended, on the 9-point Karolinska Sleepiness Scale. It is the reference the fatigue model is judged against, not an input to it.
+The user's own answer, at a rest (or at session end, for the last block), to how sleepy they were in the focus block just ended, on the 9-point Karolinska Sleepiness Scale. It is the reference the fatigue model is judged against, not an input to it.
 _Avoid_: fatigue label (labels rate alerts), KSS score (the scale, not the answer)
 
 ## Alerts
