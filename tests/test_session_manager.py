@@ -513,20 +513,20 @@ class TestAwayState:
         (intent: block is resumed if user clicks Continue)."""
         mgr.start_session()
         mgr._on_calibration_complete(_FAKE_CAL)
-        mgr._on_face_lost()
+        mgr._on_face_lost(time.monotonic())
         assert mgr.state == SessionState.AWAY
         # Block is paused, not ended — no DB row should be closed yet.
         mock_db.end_focus_block.assert_not_called()
 
     def test_face_lost_outside_focus_is_noop(self, mgr):
         mgr.start_session()
-        mgr._on_face_lost()  # CALIBRATING, not FOCUS
+        mgr._on_face_lost(time.monotonic())  # CALIBRATING, not FOCUS
         assert mgr.state == SessionState.CALIBRATING
 
     def test_end_from_away(self, mgr, mock_db):
         mgr.start_session()
         mgr._on_calibration_complete(_FAKE_CAL)
-        mgr._on_face_lost()
+        mgr._on_face_lost(time.monotonic())
         mgr.end_from_away()
         # end_session (called internally) resolves to IDLE.
         assert mgr.state == SessionState.IDLE
@@ -541,7 +541,7 @@ class TestAwayState:
         mgr._on_calibration_complete(_FAKE_CAL)
         assert mgr.block_number == 1
 
-        mgr._on_face_lost()
+        mgr._on_face_lost(time.monotonic())
         assert mgr.state == SessionState.AWAY
         mock_db.end_focus_block.assert_not_called()  # block still open
 
@@ -566,7 +566,7 @@ class TestAwayState:
         mgr._focus_active_s = 300.0
         mgr._focus_start_mono = time.monotonic()
 
-        mgr._on_face_lost()
+        mgr._on_face_lost(time.monotonic())
         pre_away_accum = mgr._focus_active_s
         assert pre_away_accum >= 300.0  # accumulated before the away
 
@@ -582,7 +582,7 @@ class TestAwayState:
         (intent: data integrity when user quits from away)."""
         mgr.start_session()
         mgr._on_calibration_complete(_FAKE_CAL)
-        mgr._on_face_lost()
+        mgr._on_face_lost(time.monotonic())
         mgr.end_from_away()
         mock_db.end_focus_block.assert_called_once()
         mock_db.end_session.assert_called_once()
@@ -593,7 +593,7 @@ class TestAwayState:
         (intent: covers quit-from-tray while away)."""
         mgr.start_session()
         mgr._on_calibration_complete(_FAKE_CAL)
-        mgr._on_face_lost()
+        mgr._on_face_lost(time.monotonic())
         mgr.end_session()
         mock_db.end_focus_block.assert_called_once()
         mock_db.end_session.assert_called_once()
@@ -757,7 +757,7 @@ class TestPipelineLifecycle:
         _, instance = mock_pipeline
         mgr.start_session()
         mgr._on_calibration_complete(_FAKE_CAL)
-        mgr._on_face_lost()
+        mgr._on_face_lost(time.monotonic())
         instance.stop.assert_called()
 
 
@@ -792,7 +792,7 @@ class TestSleepInhibit:
         mgr.start_session()
         mgr._on_calibration_complete(_FAKE_CAL)
 
-        mgr._on_face_lost()
+        mgr._on_face_lost(time.monotonic())
         assert fake_power.calls == ["inhibit", "release"]
 
         mgr.continue_from_away()
@@ -847,7 +847,7 @@ class TestSleepInhibit:
         mgr.start_session()
         mgr._on_calibration_complete(_FAKE_CAL)
         if released_by == "away":
-            mgr._on_face_lost()
+            mgr._on_face_lost(time.monotonic())
         elif released_by == "rest":
             mgr.request_rest()
         else:

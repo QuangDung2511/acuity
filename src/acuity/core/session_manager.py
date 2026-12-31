@@ -16,6 +16,8 @@
 #     block count, cycle length, and session mode
 #   • Handles skip-rest (records actual elapsed time)
 #   • Handles pause / resume (paused time excluded from duration)
+#   • Goes AWAY when the pipeline confirms an absence, counting the away
+#     and ending the block's focus time at its first absent frame
 #   • On return from AWAY, triggers silent re-calibration
 #   • Runs the focus watcher only in FOCUS: its events take the same
 #     path as the pipeline's
@@ -25,10 +27,18 @@
 #   communicates with CVPipelineThread via signal/slot connections.
 #   QTimers (focus countdown, rest countdown, away countdown) and the
 #   focus watcher's poll also run on the GUI thread.
+#
+# Clock: every duration the session manager measures comes from one
+# clock, an argument (time.monotonic by default) that its pipeline gets
+# too, so the first absent frame the pipeline reports is on the time
+# line the away is counted on.  The headless session test moves it by
+# hand.  The 1 Hz QTimers only decide when to look at it.  The window
+# tracker keeps its own clock (FocusWatcher's argument).
 # ─────────────────────────────────────────────────────────────────
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
 from datetime import datetime
 from enum import Enum, auto
 
@@ -86,10 +96,11 @@ class SessionManager(QObject):
     rest_tick(int)
         Remaining rest seconds in the current rest period (1 Hz).
     away_tick(int)
-        Seconds spent in AWAY state (1 Hz).  When this reaches the
-        away threshold, the ``user_away`` signal fires.
+        Seconds since the absence's first absent frame, in AWAY (1 Hz).
+        When this reaches the away threshold, the ``user_away`` signal
+        fires.
     user_away()
-        The ABSENT presence state persisted beyond the threshold.
+        The absence has lasted the away threshold.
     session_ended()
         The session has been finalised in the database.
     event_logged(str)
@@ -130,8 +141,14 @@ class SessionManager(QObject):
     # exec(), so the announcement must be dispatched first.
     rest_timer_expired = Signal()
 
-    def __init__(self, parent: QObject | None = None) -> None:
+    def __init__(
+        self,
+        parent: QObject | None = None,
+        *,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
         super().__init__(parent)
+        self._clock = clock
         self._state = SessionState.IDLE
         self._cfg = ConfigManager()
 
@@ -247,7 +264,7 @@ class SessionManager(QObject):
     def current_focus_elapsed_s(self) -> float:
         """Elapsed active seconds in the current focus block."""
         if self._state == SessionState.FOCUS:
-            return self._focus_active_s + (time.monotonic() - self._focus_start_mono)
+            return self._focus_active_s + (self._clock() - self._focus_start_mono)
         return self._focus_active_s
 
     # ── Public API ──────────────────────────────────────────────
@@ -329,7 +346,7 @@ class SessionManager(QObject):
         """
         if self._state != SessionState.FOCUS:
             return
-        self._pause_start_mono = time.monotonic()
+        self._pause_start_mono = self._clock()
         self._focus_active_s += self._pause_start_mono - self._focus_start_mono
         self._focus_timer.stop()
         self._pause_needs_recal = False
@@ -367,7 +384,7 @@ class SessionManager(QObject):
         if self._pipeline is not None:
             self._pipeline.on_session_resume()
             self._pipeline.resume()
-        self._focus_start_mono = time.monotonic()
+        self._focus_start_mono = self._clock()
         self._focus_timer.start()
         self._set_state(SessionState.FOCUS)
         log.info("Focus block #%d resumed.", self._block_number)
@@ -497,11 +514,15 @@ class SessionManager(QObject):
         ):
             self.fatigue_rest_prompt.emit()
 
-    def _on_face_lost(self) -> None:
-        """Presence entered ABSENT — start the away countdown."""
+    def _on_face_lost(self, absent_since: float) -> None:
+        """The pipeline confirmed an absence, or lost the camera: go away.
+
+        *absent_since* is the time of the absence's first absent frame on
+        this manager's clock (the camera loss, if no absence was under way).
+        """
         if self._state != SessionState.FOCUS:
             return
-        self._enter_away()
+        self._enter_away(absent_since)
 
     # ── Internal state transitions ──────────────────────────────
 
@@ -530,6 +551,7 @@ class SessionManager(QObject):
         self._pipeline = CVPipelineThread(
             device_index=device_index,
             calibration_result=calibration_result,
+            clock=self._clock,
         )
         # Wire signals.
         self._pipeline.calibration_complete.connect(self._on_calibration_complete)
@@ -551,7 +573,7 @@ class SessionManager(QObject):
             session_id=self._session_id,
             block_number=self._block_number,
         )
-        self._focus_start_mono = time.monotonic()
+        self._focus_start_mono = self._clock()
         self._focus_active_s = 0.0
         self._focus_timer.start()
         self._inhibit_sleep()
@@ -566,7 +588,7 @@ class SessionManager(QObject):
         from before the away period is preserved, so Structured mode will
         correctly count down only the *remaining* time.
         """
-        self._focus_start_mono = time.monotonic()
+        self._focus_start_mono = self._clock()
         # _focus_active_s intentionally NOT reset — retains pre-away value.
         self._focus_timer.start()
         self._inhibit_sleep()
@@ -581,7 +603,7 @@ class SessionManager(QObject):
     def _end_current_block(self) -> None:
         """Finalise the current focus block in the DB."""
         if self._state == SessionState.FOCUS:
-            self._focus_active_s += time.monotonic() - self._focus_start_mono
+            self._focus_active_s += self._clock() - self._focus_start_mono
         # (If PAUSED, _focus_active_s already has the accumulated value.)
 
         self._focus_timer.stop()
@@ -608,7 +630,7 @@ class SessionManager(QObject):
             rest_type=rest_type,
             planned_duration=planned_s,
         )
-        self._rest_start_mono = time.monotonic()
+        self._rest_start_mono = self._clock()
         self._rest_planned_s = planned_s
         self._rest_timer.start()
         self._set_state(SessionState.REST)
@@ -620,7 +642,7 @@ class SessionManager(QObject):
 
     def _finalise_rest(self, *, skipped: bool) -> None:
         """Close the current rest row in the DB."""
-        actual_s = time.monotonic() - self._rest_start_mono
+        actual_s = self._clock() - self._rest_start_mono
         self._rest_timer.stop()
 
         if skipped:
@@ -635,33 +657,43 @@ class SessionManager(QObject):
             skipped,
         )
 
-    def _enter_away(self) -> None:
+    def _enter_away(self, absent_since: float) -> None:
         """Transition from FOCUS → AWAY: pause tracking, release camera.
 
+        The away began at *absent_since*, the absence's first absent
+        frame: the block's focus time stops there and the away count
+        starts there, so the away threshold includes the absence
+        confirmation.
+
         The current focus block is **paused** but not finalised in the DB.
-        ``_focus_active_s`` is updated with the elapsed time so far, and
-        the DB row remains open.  If the user chooses Continue, the block
-        is resumed via ``_resume_focus_block``; if they choose End (or
-        ``end_session`` is called directly), the block is closed then.
+        ``_focus_active_s`` is updated with the focus time up to the away,
+        and the DB row remains open.  If the user chooses Continue, the
+        block is resumed via ``_resume_focus_block``; if they choose End
+        (or ``end_session`` is called directly), the block is closed then.
         """
-        # Accumulate elapsed focus time without finalising the DB row.
-        self._focus_active_s += time.monotonic() - self._focus_start_mono
+        # Not before this stretch of focus began: the worker starts
+        # tracking a moment before calibration_complete reaches this
+        # thread, so an absence from its first frame can predate it.
+        away_start = max(absent_since, self._focus_start_mono)
+        # Accumulate focus time without finalising the DB row.
+        self._focus_active_s += away_start - self._focus_start_mono
         self._focus_timer.stop()
         self._stop_pipeline()
         self._release_sleep()
 
-        self._away_start_mono = time.monotonic()
+        self._away_start_mono = away_start
         self._away_timer.start()
         self._set_state(SessionState.AWAY)
         log.info(
-            "Entered AWAY state (block #%d, accumulated=%.0fs).",
+            "Entered AWAY state after %.1fs absent (block #%d, accumulated=%.0fs).",
+            self._clock() - away_start,
             self._block_number,
             self._focus_active_s,
         )
 
     def _fire_away_event(self) -> None:
         """Log an Away event when the threshold is exceeded."""
-        duration = time.monotonic() - self._away_start_mono
+        duration = self._clock() - self._away_start_mono
         queries.insert_event(
             session_id=self._session_id,
             block_id=self._block_id,
@@ -681,7 +713,7 @@ class SessionManager(QObject):
         Structured mode: emits remaining seconds (countdown from target).
         Fluid mode:      emits elapsed seconds (count-up stopwatch).
         """
-        elapsed = self._focus_active_s + (time.monotonic() - self._focus_start_mono)
+        elapsed = self._focus_active_s + (self._clock() - self._focus_start_mono)
 
         if self._mode == SESSION_MODE_STRUCTURED:
             target_s = self._cfg.get_float("structured_work_min") * 60.0
@@ -698,7 +730,7 @@ class SessionManager(QObject):
 
     def _on_rest_tick(self) -> None:
         """1 Hz tick during REST — emit remaining seconds."""
-        elapsed = time.monotonic() - self._rest_start_mono
+        elapsed = self._clock() - self._rest_start_mono
         remaining = max(0, int(self._rest_planned_s - elapsed))
         self.rest_tick.emit(remaining)
 
@@ -714,7 +746,7 @@ class SessionManager(QObject):
 
     def _on_away_tick(self) -> None:
         """1 Hz tick during AWAY — emit elapsed, fire event at threshold."""
-        elapsed = time.monotonic() - self._away_start_mono
+        elapsed = self._clock() - self._away_start_mono
         self.away_tick.emit(int(elapsed))
 
         threshold = self._cfg.get_float("face_lost_threshold")

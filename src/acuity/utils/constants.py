@@ -353,6 +353,15 @@ FACE_LOST_THRESHOLD_MIN_S = 5  # seconds
 FACE_LOST_THRESHOLD_MAX_S = 120  # seconds
 FACE_LOST_THRESHOLD_DEFAULT_S = 15  # seconds
 
+# Absence confirmation: neither the face nor a person must be seen for
+# this long, continuously, before a focus block goes away.  Every logged
+# AWAY started from a single frame where face and body were both missing
+# (8 of 8, private corpus, n=1), so any confirmation removes them.  The
+# length itself is an unmeasured default, tune from labels.  The away
+# threshold above still counts from the first absent frame, so it
+# includes these seconds; its 5 s minimum equals them.
+ABSENCE_CONFIRM_S = 5.0  # seconds
+
 # ── Manual Pause ────────────────────────────────────────────────
 # How long a manual pause may run before it is treated like an AWAY
 # period: the camera is released (no camera held through a long break)
