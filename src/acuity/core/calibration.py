@@ -6,8 +6,9 @@
 #   - fatigue_engine.py   → baseline_ear, baseline_mar
 #   - fatigue_engine path   → baseline_pitch (solvePnP; baseline_yaw
 #                             is kept alongside for the debug overlay)
-#   - distraction_engine.py → baseline_head_pitch_m, baseline_head_yaw_m
-#                             (transformation-matrix angles)
+#   - debug overlay         → baseline_head_pitch_m, baseline_head_yaw_m
+#                             (transformation-matrix angles; no
+#                             detector reads them, ADR 0005)
 #
 # Thread: pure; fed from the CV worker thread.  The posture baselines
 # (shoulder, neck ratio, nose-forward, shoulder roll) and the lateral
@@ -75,10 +76,10 @@ class CalibrationResult:
         Median head yaw (degrees) — neutral horizontal gaze.
     baseline_head_pitch_m : float
         Median matrix head pitch (``FaceResult.head_pitch``, degrees).
-        The distraction engine's pitch baseline.
+        The debug overlay draws the matrix pitch against it.
     baseline_head_yaw_m : float
         Median matrix head yaw (``FaceResult.head_yaw``, degrees).
-        The distraction engine's yaw baseline.
+        The debug overlay draws the matrix yaw against it.
     """
 
     baseline_ear: float

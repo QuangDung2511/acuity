@@ -131,7 +131,7 @@ class TestCalibrationRunnerUnit:
             patcher.stop()
 
     def test_matrix_head_pose_baselines_are_their_own_medians(self):
-        """The distraction engine compares matrix angles with matrix
+        """The debug overlay draws matrix angles against matrix
         baselines, so they must be the medians of head_pitch / head_yaw,
         kept apart from the solvePnP baselines the fatigue engine uses."""
         runner, advance, patcher = _make_runner_with_mock_time(1.0)

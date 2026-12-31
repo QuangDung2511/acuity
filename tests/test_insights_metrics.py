@@ -3,11 +3,12 @@
 # Pure logic, no Qt and no DB.  The takeaway cases are a worked
 # example shaped on the comparison the evidence gates were set from
 # (last 7 days vs the 7 before, private corpus, n=1), with the event
-# types the port keeps:
+# types a session still raises, plus the head-pose history:
 #   focus      4.59 h vs 3.55 h
-#   head pose  16 vs 23 events  → must fire (−46% per focus hour)
+#   window     16 vs 23 events  → must fire (−46% per focus hour)
 #   fatigue     5 vs 1          → must be withheld (6 events)
-#   window      3 vs 0          → must be withheld (zero baseline)
+#   head pose   0 vs 23         → must be withheld (detector removed,
+#                                  ADR 0005)
 # ─────────────────────────────────────────────────────────────────
 from __future__ import annotations
 
@@ -241,13 +242,14 @@ def _worked_periods(extra_cur_events: list[dict] | None = None):
         for e in _events(EVENT_FATIGUE, 1, "2015-09-09T15:30:00", elapsed=minute)
     ]
     cur_events = (
-        _events(EVENT_DISTRACTION_POSE, 16, "2015-09-09T15:30:00")
+        _events(EVENT_DISTRACTION_WINDOW, 16, "2015-09-09T15:30:00")
         + fatigue
-        + _events(EVENT_DISTRACTION_WINDOW, 3, "2015-09-09T15:30:00")
         + (extra_cur_events or [])
     )
-    prev_events = _events(EVENT_DISTRACTION_POSE, 23, "2015-09-01T15:30:00") + _events(
-        EVENT_FATIGUE, 1, "2015-09-01T15:30:00"
+    prev_events = (
+        _events(EVENT_DISTRACTION_WINDOW, 23, "2015-09-01T15:30:00")
+        + _events(EVENT_FATIGUE, 1, "2015-09-01T15:30:00")
+        + _events(EVENT_DISTRACTION_POSE, 23, "2015-09-01T15:30:00")
     )
     return cur_blocks, cur_events, prev_blocks, prev_events
 
@@ -257,20 +259,27 @@ def _texts(items) -> list[str]:
 
 
 class TestTakeawayGates:
-    def test_head_pose_drop_fires_with_correct_percentage(self):
+    def test_window_drop_fires_with_correct_percentage(self):
         # (16 / 4.59 h) / (23 / 3.55 h) − 1 = 3.49 / 6.48 − 1 = −0.46
         items = m.build_takeaways("7d", *_worked_periods(), structured_work_min=25)
-        pose = [t for t in items if t.text.startswith("Head-pose distractions")]
-        assert len(pose) == 1
-        assert pose[0].text == (
-            "Head-pose distractions: 46% fewer per focus hour than the previous 7 days."
+        window = [t for t in items if t.text.startswith("Window distractions")]
+        assert len(window) == 1
+        assert window[0].text == (
+            "Window distractions: 46% fewer per focus hour than the previous 7 days."
         )
-        assert (pose[0].tone, pose[0].direction) == ("good", "down")
+        assert (window[0].tone, window[0].direction) == ("good", "down")
 
-    def test_small_counts_and_zero_baseline_withheld(self):
+    def test_small_counts_withheld(self):
         texts = " ".join(_texts(m.build_takeaways("7d", *_worked_periods(), 25)))
         assert "Fatigue alerts:" not in texts  # 5 vs 1 — 6 events
-        assert "Window" not in texts  # 3 vs 0 — no baseline
+
+    def test_zero_baseline_withheld(self):
+        """Nine window events against none are enough events, but there
+        is no baseline to compare with, so no ratio is claimed."""
+        cur_blocks, _, prev_blocks, _ = _worked_periods()
+        cur_events = _events(EVENT_DISTRACTION_WINDOW, 9, "2015-09-09T15:30:00")
+        items = m.build_takeaways("7d", cur_blocks, cur_events, prev_blocks, [], 25)
+        assert not any(t.text.startswith("Window") for t in items)
 
     def test_focus_change(self):
         items = m.build_takeaways("7d", *_worked_periods(), structured_work_min=25)
@@ -289,11 +298,19 @@ class TestTakeawayGates:
         items = m.build_takeaways("today", cur_blocks, cur_events, prev_blocks, prev_events, 25)
         assert not any(t.text.startswith("Focus") for t in items)
 
+    def test_head_pose_history_makes_no_rate_claim(self):
+        """Head-pose distraction was removed (ADR 0005), so its events stop
+        at the upgrade.  A week without them against a week with 23 would
+        credit the user with "100% fewer" for a detector that no longer
+        runs: its past events stay history, never a trend."""
+        items = m.build_takeaways("7d", *_worked_periods(), structured_work_min=25)
+        assert not any(t.text.startswith("Head-pose") for t in items)
+
     def test_rate_change_needs_an_hour_of_focus_each_side(self):
         cur_blocks = [_block("2015-09-09T15:00:00", 1800)]
         prev_blocks = [_block("2015-09-01T15:00:00", 3.55 * 3600)]
-        cur_events = _events(EVENT_DISTRACTION_POSE, 16, "2015-09-09T15:10:00")
-        prev_events = _events(EVENT_DISTRACTION_POSE, 23, "2015-09-01T15:10:00")
+        cur_events = _events(EVENT_DISTRACTION_WINDOW, 16, "2015-09-09T15:10:00")
+        prev_events = _events(EVENT_DISTRACTION_WINDOW, 23, "2015-09-01T15:10:00")
         items = m.build_takeaways("7d", cur_blocks, cur_events, prev_blocks, prev_events, 25)
         assert not any(t.direction for t in items)
 
@@ -343,18 +360,20 @@ class TestTakeawayRules:
         ]
 
     def test_cap_and_priority_order(self):
-        # Window 12 vs 4: (12 / 4.59 h) / (4 / 3.55 h) − 1 = +1.32
-        window_spike = _events(EVENT_DISTRACTION_WINDOW, 9, "2015-09-09T15:30:00")
-        cur_blocks, cur_events, prev_blocks, prev_events = _worked_periods(window_spike)
-        prev_events = prev_events + _events(EVENT_DISTRACTION_WINDOW, 4, "2015-09-01T15:30:00")
+        # Fatigue 14 vs 4: (14 / 4.59 h) / (4 / 3.55 h) − 1 = 3.05 / 1.13 − 1 = +1.71.
+        # The nine extra alerts sit at the 16 min onset median, so the
+        # onset takeaway still reads ~16 min.
+        fatigue_spike = _events(EVENT_FATIGUE, 9, "2015-09-09T15:30:00", elapsed=16)
+        cur_blocks, cur_events, prev_blocks, prev_events = _worked_periods(fatigue_spike)
+        prev_events = prev_events + _events(EVENT_FATIGUE, 3, "2015-09-01T15:30:00")
 
         items = m.build_takeaways(
             "7d", cur_blocks, cur_events, prev_blocks, prev_events, structured_work_min=25
         )
         texts = _texts(items)
         assert len(items) == INSIGHTS_TAKEAWAY_MAX
-        assert texts[0].startswith("Window distractions: 132% more")  # largest change first
-        assert texts[1].startswith("Head-pose distractions: 46% fewer")
+        assert texts[0].startswith("Fatigue alerts: 171% more")  # largest change first
+        assert texts[1].startswith("Window distractions: 46% fewer")
         assert texts[2].startswith("Focus up 29%")
         assert texts[3].startswith("Fatigue alerts typically")  # peak window cut
 

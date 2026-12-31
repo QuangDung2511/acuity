@@ -111,7 +111,7 @@ def test_neutral_shell_wins_over_a_matching_rule():
 
 @pytest.mark.parametrize("info", [_EDITOR, _VIDEO, None])
 def test_no_rules_means_unknown(info):
-    """With no rules the feature is off: no verdict, so head pose runs as usual."""
+    """With no rules the feature is off: no verdict, so no window alert."""
     assert classify(info, []) is ForegroundState.UNKNOWN
 
 

@@ -4,7 +4,7 @@
 #   • FocusRule: one user rule, naming focus work by app (executable
 #     basename) or by window title (a regex).
 #   • classify(): turn the foreground window and the rules into a
-#     ForegroundState for the window engine and the head-pose pause.
+#     ForegroundState for the window engine.
 #   • rules_from_data() / rules_to_data(): the saved form of the rules,
 #     a JSON-ready list of {"kind", "pattern"}.  The callers do the I/O.
 #

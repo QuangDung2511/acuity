@@ -27,13 +27,10 @@ from acuity.utils.constants import (
     # Debug overlay
     DEBUG_OVERLAY_DEFAULT,
     DEBUG_OVERLAY_FRAME_SKIP_DEFAULT,
-    # Feature toggles
-    DESK_WRITING_MODE_DEFAULT,
+    # Threshold defaults
     FACE_LOST_THRESHOLD_DEFAULT_S,
     FATIGUE_REST_DEFAULT,
     FLUID_WORK_DEFAULT_M,
-    # Threshold defaults
-    HEAD_POSE_THRESHOLD_DEFAULT_S,
     REST_BUTTON_UNLOCK_DEFAULT_M,
     # Session mode
     SESSION_MODE_DEFAULT,
@@ -62,17 +59,17 @@ class ConfigManager:
     """
 
     # ── Key registry ────────────────────────────────────────────
-    # Maps a friendly constant name → (QSettings key, default value)
+    # Maps a friendly constant name → (QSettings key, default value).
+    # A removed setting's key leaves this registry, and nothing reads the
+    # value an older version saved (thresholds/head_pose_s and
+    # features/desk_writing_mode stay in the file, unread).
     _DEFAULTS: dict[str, tuple[str, Any]] = {
         # Thresholds (seconds)
-        "head_pose_threshold": ("thresholds/head_pose_s", HEAD_POSE_THRESHOLD_DEFAULT_S),
         "face_lost_threshold": ("thresholds/face_lost_s", FACE_LOST_THRESHOLD_DEFAULT_S),
         "window_distraction_threshold": (
             "thresholds/window_distraction_s",
             WINDOW_DISTRACTION_THRESHOLD_DEFAULT_S,
         ),
-        # Feature toggles
-        "desk_writing_mode": ("features/desk_writing_mode", DESK_WRITING_MODE_DEFAULT),
         # Alert modes
         "alert_distraction": ("alerts/distraction", ALERT_DEFAULT_DISTRACTION),
         "alert_fatigue": ("alerts/fatigue", ALERT_DEFAULT_FATIGUE),

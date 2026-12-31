@@ -7,7 +7,7 @@ A desktop focus companion that watches you through your webcam during focus sess
 ## What it does
 
 - **Fatigue:** warns on signs of tiredness (eyelid closure over time, slow blinks, yawning), and alerts on sleep or a microsleep.
-- **Distraction:** notices when you turn away from the screen for a sustained period, or switch to an app or site you haven't marked as focus work.
+- **Distraction:** notices when you switch to an app or site you haven't marked as focus work. Looking down at notes or turning your head never counts.
 - **Sessions:** structured focus/rest cycles, a short calibration at the start of each focus block, and an Insights tab comparing events per focus hour.
 
 ## Download and install (Windows)

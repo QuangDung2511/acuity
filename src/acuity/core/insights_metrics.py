@@ -47,7 +47,6 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 
 from acuity.utils.constants import (
-    EVENT_DISTRACTION_POSE,
     EVENT_DISTRACTION_WINDOW,
     EVENT_FATIGUE,
     EVENT_LABEL_CORRECT,
@@ -415,8 +414,9 @@ class Takeaway:
 
 
 # Rate-change subjects in tie-break order (stable sort keeps this order).
+# Head pose is not one: its detector was removed (ADR 0005), so any
+# comparison across the upgrade would read as a drop to zero.
 _RATE_SUBJECTS: tuple[tuple[str, str], ...] = (
-    (EVENT_DISTRACTION_POSE, "Head-pose distractions"),
     (EVENT_DISTRACTION_WINDOW, "Window distractions"),
     (EVENT_FATIGUE, "Fatigue alerts"),
 )

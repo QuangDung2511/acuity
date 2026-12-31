@@ -24,7 +24,7 @@ class EventLog(QWidget):
 
     Each call to append_event() prefixes the entry with a wall-clock
     timestamp, for example:
-        [14:02:15] Distraction_Pose — 15.2s
+        [14:02:15] Distraction_Window (firefox.exe) — 30.0s
 
     The widget auto-scrolls to the newest entry after each append.
     """
@@ -71,7 +71,7 @@ class EventLog(QWidget):
         """Append a timestamped event line and auto-scroll to bottom.
 
         Args:
-            text: Event description, e.g. "Distraction_Pose — 15.2s".
+            text: Event description, e.g. "Fatigue (microsleep) — 1.6s".
         """
         ts = datetime.now().strftime(self._TIMESTAMP_FMT)
         line = f"[{ts}] {text}"

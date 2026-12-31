@@ -19,7 +19,7 @@ from acuity.core.cv_pipeline import EventData
 from acuity.core.session_manager import SessionManager, SessionState
 from acuity.system import power
 from acuity.utils.constants import (
-    EVENT_DISTRACTION_POSE,
+    EVENT_DISTRACTION_WINDOW,
     EVENT_FATIGUE,
     REST_TYPE_FLUID,
     REST_TYPE_LONG,
@@ -43,7 +43,7 @@ _FAKE_CAL = CalibrationResult(
 
 
 def _make_event(
-    event_type: str = EVENT_DISTRACTION_POSE,
+    event_type: str = EVENT_DISTRACTION_WINDOW,
     reason: str = "",
     duration: float = 5.0,
 ) -> EventData:
@@ -95,9 +95,7 @@ def mock_config():
         _defaults = {
             "session_mode": SESSION_MODE_STRUCTURED,
             "camera_index": 0,
-            "head_pose_threshold": 15.0,
             "face_lost_threshold": 15.0,
-            "desk_writing_mode": False,
             "structured_work_min": 25.0,
             "structured_rest_min": 5.0,
             "structured_long_rest_min": 15.0,
@@ -350,12 +348,12 @@ class TestEventLogging:
         mgr.start_session()
         mgr._on_calibration_complete(_FAKE_CAL)
 
-        event = _make_event(EVENT_DISTRACTION_POSE, duration=5.0)
+        event = _make_event(EVENT_DISTRACTION_WINDOW, duration=5.0)
         mgr._on_event_detected(event)
 
         mock_db.insert_event.assert_called_once()
         call_kwargs = mock_db.insert_event.call_args
-        assert call_kwargs[1]["event_type"] == EVENT_DISTRACTION_POSE
+        assert call_kwargs[1]["event_type"] == EVENT_DISTRACTION_WINDOW
 
     def test_event_reason_persisted(self, mgr, mock_db):
         """The engine's reason must reach the DB
@@ -369,12 +367,12 @@ class TestEventLogging:
         assert mock_db.insert_event.call_args[1]["reason"] == "microsleep"
 
     def test_empty_reason_stored_as_null(self, mgr, mock_db):
-        """An engine with no reason (distraction) must store NULL, not ''
+        """An event with no reason must store NULL, not ''
         (intent: NULL is the single 'no recorded cause' value)."""
         mgr.start_session()
         mgr._on_calibration_complete(_FAKE_CAL)
 
-        event = _make_event(EVENT_DISTRACTION_POSE, reason="", duration=5.0)
+        event = _make_event(EVENT_DISTRACTION_WINDOW, reason="", duration=5.0)
         mgr._on_event_detected(event)
 
         assert mock_db.insert_event.call_args[1]["reason"] is None

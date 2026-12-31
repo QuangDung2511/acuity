@@ -18,8 +18,7 @@
 #   • Handles pause / resume (paused time excluded from duration)
 #   • On return from AWAY, triggers silent re-calibration
 #   • Runs the focus watcher only in FOCUS: its events take the same
-#     path as the pipeline's, and its verdict on the foreground window
-#     is passed to the current pipeline for the head-pose pause
+#     path as the pipeline's
 #
 # Thread: GUI.
 #   SessionManager is a QObject living on the GUI thread.  It
@@ -38,7 +37,6 @@ from PySide6.QtCore import QCoreApplication, QObject, QTimer, Signal
 from acuity.core.calibration import CalibrationResult
 from acuity.core.cv_pipeline import CVPipelineThread, EventData
 from acuity.core.focus_watcher import FocusWatcher
-from acuity.core.foreground_state import ForegroundState
 from acuity.db import queries
 from acuity.system import foreground, power
 from acuity.utils.config import ConfigManager
@@ -187,7 +185,6 @@ class SessionManager(QObject):
         # ── Window tracker ──────────────────────────────────────
         # It reads its rules and threshold from Settings at each start.
         self._focus_watcher = FocusWatcher(foreground.create_foreground(), parent=self)
-        self._focus_watcher.foreground_state_changed.connect(self._on_foreground_state_changed)
         self._focus_watcher.event_detected.connect(self._on_event_detected)
 
         # ── GUI timers (1 Hz ticks) ─────────────────────────────
@@ -491,11 +488,6 @@ class SessionManager(QObject):
         ):
             self.fatigue_rest_prompt.emit()
 
-    def _on_foreground_state_changed(self, state: ForegroundState) -> None:
-        """Pass the window tracker's verdict to the current pipeline."""
-        if self._pipeline is not None:
-            self._pipeline.set_foreground_state(state)
-
     def _on_face_lost(self) -> None:
         """Presence entered ABSENT — start the away countdown."""
         if self._state != SessionState.FOCUS:
@@ -507,8 +499,7 @@ class SessionManager(QObject):
     def _set_state(self, new_state: SessionState) -> None:
         old = self._state
         self._state = new_state
-        # The window tracker runs in FOCUS only.  Started before the
-        # state is announced, so the pipeline has the verdict first.
+        # The window tracker runs in FOCUS only.
         if new_state == SessionState.FOCUS:
             self._focus_watcher.start()
         else:

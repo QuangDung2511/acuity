@@ -89,13 +89,12 @@ layers = [
 name = "Pure core modules: no Qt"
 type = "forbidden"
 # import-linter rejects a contract that names a module that does not exist
-# yet, so each ticket that adds a pure core module (distraction_engine,
-# window_engine, focus_rules) adds it here.
+# yet, so each ticket that adds a pure core module (window_engine,
+# focus_rules) adds it here, and one that deletes a module removes it.
 source_modules = [
     "acuity.core.fatigue_engine",
     "acuity.core.presence",
     "acuity.core.calibration",
-    "acuity.core.distraction_engine",
     "acuity.core.foreground_state",
     "acuity.core.insights_metrics",
     "acuity.core.focus_rules",

@@ -3,7 +3,7 @@
 # Drives a whole session through the real Qt wiring with no camera and
 # no private files, so it runs in CI on every OS:
 #
-#   idle → calibrating → focus → head-pose event → DB row → rest
+#   idle → calibrating → focus → window event → DB row → rest
 #        → second block (fresh pipeline) → one more event → end
 #
 # and, through the real MainWindow, the event review: with the
@@ -15,13 +15,13 @@
 #     synthetic source of blank frames.  The camera manager, pipeline
 #     thread, engines, signals and DB are the real ones.
 #   • Face and pose analyzers: replaced by stand-ins that report a face
-#     looking at the screen or turned away, as the test scripts it.
-#     MediaPipe finds no face in a synthetic frame, and no recorded
-#     face can ship with the repo, so this is the only way a detection
-#     event can happen in CI.  The private-video tests in
+#     looking at the screen or down, a body without the face, or nobody,
+#     as the test scripts it.  MediaPipe finds no face in a synthetic
+#     frame, and no recorded face can ship with the repo, so this is the
+#     only way presence can change in CI.  The private-video tests in
 #     test_session_manager.py cover the real analyzers locally.
-#   • Timing: calibration is shortened to 0.3 s and the head-pose
-#     minimum threshold lowered, so the test takes seconds, not 30 s.
+#   • Timing: calibration is shortened to 0.3 s, so the test takes
+#     seconds, not 30 s.
 #   • Review dialog: replaced by a stand-in that records what it was
 #     asked to show and returns "Skip", since a real modal would block.
 #     The sound player is stubbed too (conftest.silent_sound_player).
@@ -34,18 +34,23 @@
 #     one real poll instead of 30 s.
 #
 # What it catches: PySide6 signal-wiring breaks between the pipeline
-# thread and the session manager, events that never reach the DB, and
-# pipeline signals connected again on each focus block (which would
-# log every event twice from the second block on).  For the window
+# thread and the session manager (calibration, a lost face, events),
+# events that never reach the DB, pipeline signals connected again on
+# each focus block (which would log every event twice from the second
+# block on), and a lowered head or a lost face raising a distraction
+# within the test's 1.5 s (ADR 0005).  The pipeline's events are
+# fatigue events now, which no stand-in scripts cheaply, so the second
+# block emits the pipeline's event signal itself.  For the window
 # tracker: polling outside FOCUS, window events that never reach the
 # DB or the alerts, a title leaking into the reason or the log, a
-# switched-off tracker still reading windows, broken saved rules
-# failing silently, and a window episode raising a head-pose alert.
+# switched-off tracker still reading windows, and broken saved rules
+# failing silently.
 # ─────────────────────────────────────────────────────────────────
 from __future__ import annotations
 
 import functools
 import logging
+import time
 
 import numpy as np
 import pytest
@@ -53,13 +58,11 @@ from PySide6.QtWidgets import QDialog
 
 import acuity.core.alert_manager as alert_manager
 import acuity.core.cv_pipeline as cv_pipeline
-import acuity.core.distraction_engine as distraction_engine
 import acuity.core.session_manager as session_manager
 import acuity.db.database as database
 from acuity.core.calibration import CalibrationRunner
 from acuity.core.face_mesh import FaceResult
 from acuity.core.focus_watcher import FocusWatcher
-from acuity.core.foreground_state import ForegroundState
 from acuity.core.pose_tracker import PoseResult
 from acuity.core.session_manager import SessionManager, SessionState
 from acuity.db import queries
@@ -69,8 +72,8 @@ from acuity.ui import main_window
 from acuity.utils.config import ConfigManager
 from acuity.utils.constants import (
     ALERT_SOUND_ONLY,
-    EVENT_DISTRACTION_POSE,
     EVENT_DISTRACTION_WINDOW,
+    EVENT_FATIGUE,
     WINDOW_DISTRACTION_THRESHOLD_DEFAULT_S,
 )
 
@@ -81,7 +84,8 @@ class _Scene:
     """What the stand-in analyzers report; the test flips it mid-run."""
 
     def __init__(self) -> None:
-        self.head_yaw = 0.0  # degrees from the screen; > 40 counts as turned away
+        self.head_pitch = 0.0  # degrees from the screen, both readings; negative looks down
+        self.face_hidden = False  # True: the body is seen but not the face
         self.present = True  # False: no face and no body, so the user is away
 
 
@@ -123,12 +127,12 @@ class _FakeFaceMesh:
             ear_right=0.30,
             ear_avg=0.30,
             mar=0.05,
-            pitch=0.0,
+            pitch=self._scene.head_pitch,
             yaw=0.0,
             roll=0.0,
-            face_detected=self._scene.present,
-            head_pitch=0.0,
-            head_yaw=self._scene.head_yaw,
+            face_detected=self._scene.present and not self._scene.face_hidden,
+            head_pitch=self._scene.head_pitch,
+            head_yaw=0.0,
         )
 
     def close(self) -> None:
@@ -164,8 +168,6 @@ def stubs(monkeypatch, qtbot):
     monkeypatch.setattr(
         cv_pipeline, "CalibrationRunner", functools.partial(CalibrationRunner, duration_s=0.3)
     )
-    monkeypatch.setattr(distraction_engine, "HEAD_POSE_THRESHOLD_MIN_S", 0.0)
-    ConfigManager().set("head_pose_threshold", 0.5)
 
     # get_db() caches its path; give this test its own DB under tmp_path.
     monkeypatch.setattr(database, "_instance", None)
@@ -194,27 +196,22 @@ def harness(stubs):
     sm._stop_all_timers()
 
 
-def _turn_away_until_logged(qtbot, scene: _Scene, logged: list[str], count: int) -> None:
-    """Turn the head away until the count-th event is logged, then back."""
-    scene.head_yaw = 90.0
-    qtbot.waitUntil(lambda: len(logged) >= count, timeout=_WAIT_MS)
-    scene.head_yaw = 0.0
-
-
-def test_session_runs_end_to_end_through_the_real_pipeline(qtbot, harness):
-    """A head turn during focus becomes exactly one DB event per episode,
+def test_session_runs_end_to_end_through_the_real_pipeline(qtbot, desk, harness):
+    """A stretch off focus work becomes exactly one DB event per episode,
     across two focus blocks that each get a fresh pipeline."""
-    sm, scene, source_log, states, logged = harness
+    provider, clock = desk
+    sm, _, source_log, states, logged = harness
 
     # ── Block 1: calibrate, focus, one event, rest ──────────────
     sm.start_session()
     qtbot.waitUntil(lambda: sm.state == SessionState.FOCUS, timeout=_WAIT_MS)
     assert states[:2] == ["CALIBRATING", "FOCUS"]
 
-    _turn_away_until_logged(qtbot, scene, logged, 1)
+    _wander_off_until_logged(qtbot, provider, clock, logged, 1)
+    provider.window = _CODE
     qtbot.wait(300)  # a duplicate connection would deliver a second copy
     events = queries.get_events_for_session(sm.session_id)
-    assert [(e.event_type, e.reason) for e in events] == [(EVENT_DISTRACTION_POSE, "head_turn")]
+    assert [(e.event_type, e.reason) for e in events] == [(EVENT_DISTRACTION_WINDOW, "firefox.exe")]
     assert len(logged) == 1
     first_block_id = events[0].block_id
 
@@ -229,11 +226,20 @@ def test_session_runs_end_to_end_through_the_real_pipeline(qtbot, harness):
     qtbot.waitUntil(lambda: sm.state == SessionState.FOCUS, timeout=_WAIT_MS)
     assert sm.block_number == 2
 
-    _turn_away_until_logged(qtbot, scene, logged, 2)
+    _wander_off_until_logged(qtbot, provider, clock, logged, 2)
+    # This block's pipeline is new, and so is its signal connection: a
+    # connection made again on top would log the event twice.
+    sm.pipeline.event_detected.emit(
+        cv_pipeline.EventData(EVENT_FATIGUE, "microsleep", 1.6, time.time())
+    )
     qtbot.wait(300)
     events = queries.get_events_for_session(sm.session_id)
-    assert len(events) == 2
-    assert len(logged) == 2
+    assert [e.event_type for e in events] == [
+        EVENT_DISTRACTION_WINDOW,
+        EVENT_DISTRACTION_WINDOW,
+        EVENT_FATIGUE,
+    ]
+    assert len(logged) == 3
     assert events[1].block_id != first_block_id
 
     # ── End ─────────────────────────────────────────────────────
@@ -244,23 +250,24 @@ def test_session_runs_end_to_end_through_the_real_pipeline(qtbot, harness):
     assert source_log == ["open", "release", "open", "release"]
 
 
-def test_unfocused_window_pauses_head_pose_through_the_pipeline(qtbot, harness):
-    """While the window tracker reports an unfocused app, a turned head
-    raises nothing (that episode is the window tracker's); once the
-    foreground is back on focus work the same turn fires."""
+@pytest.mark.parametrize("posture", ["looking down at notes", "face out of frame, body in view"])
+def test_looking_away_from_the_screen_raises_no_distraction(qtbot, harness, posture):
+    """Reading and writing on paper look down, and the head-pose detector
+    that timed it raised false alerts (ADR 0005).  Neither a lowered
+    head nor a face that drops out of frame while the body stays in view
+    raises a distraction now, and the block stays in focus."""
     sm, scene, _, _, logged = harness
 
     sm.start_session()
     qtbot.waitUntil(lambda: sm.state == SessionState.FOCUS, timeout=_WAIT_MS)
+    if posture == "looking down at notes":
+        scene.head_pitch = -60.0
+    else:
+        scene.face_hidden = True
+    qtbot.wait(1500)  # about 45 frames through the real pipeline
 
-    sm.pipeline.set_foreground_state(ForegroundState.UNFOCUSED)
-    scene.head_yaw = 90.0
-    qtbot.wait(1500)  # three times the 0.5 s threshold
     assert logged == []
-
-    sm.pipeline.set_foreground_state(ForegroundState.FOCUS)
-    qtbot.waitUntil(lambda: len(logged) == 1, timeout=_WAIT_MS)
-    scene.head_yaw = 0.0
+    assert sm.state == SessionState.FOCUS
 
 
 class _FakeReviewDialog:
@@ -280,12 +287,12 @@ class _FakeReviewDialog:
 
 @pytest.mark.parametrize("review_events", [True, False])
 def test_review_dialog_follows_the_review_events_setting(
-    qtbot, monkeypatch, stubs, silent_sound_player, review_events
+    qtbot, monkeypatch, desk, silent_sound_player, review_events
 ):
     """Rating alerts is opt-in: with review_events on, the block's events
     are put to the user when the rest starts and again at session end
     (a skipped review comes back); with it off, the user is never asked."""
-    scene, _ = stubs
+    provider, clock = desk
     monkeypatch.setattr(_FakeReviewDialog, "requests", [])
     monkeypatch.setattr(main_window, "EventReviewDialog", _FakeReviewDialog)
     ConfigManager().set("review_events", review_events)
@@ -298,7 +305,7 @@ def test_review_dialog_follows_the_review_events_setting(
 
     sm.start_session()
     qtbot.waitUntil(lambda: sm.state == SessionState.FOCUS, timeout=_WAIT_MS)
-    _turn_away_until_logged(qtbot, scene, logged, 1)
+    _wander_off_until_logged(qtbot, provider, clock, logged, 1)
 
     sm.request_rest()
     qtbot.wait(100)  # the review opens one event-loop turn after REST
@@ -307,8 +314,8 @@ def test_review_dialog_follows_the_review_events_setting(
 
     if review_events:
         assert _FakeReviewDialog.requests == [
-            ("Block 1 review.", [EVENT_DISTRACTION_POSE]),
-            ("Session review.", [EVENT_DISTRACTION_POSE]),
+            ("Block 1 review.", [EVENT_DISTRACTION_WINDOW]),
+            ("Session review.", [EVENT_DISTRACTION_WINDOW]),
         ]
     else:
         assert _FakeReviewDialog.requests == []
@@ -433,33 +440,9 @@ def test_window_tracker_watches_only_during_focus(qtbot, desk, harness):
     _assert_not_polling(qtbot, provider)
 
 
-def test_a_window_episode_raises_no_head_pose_event(qtbot, desk, harness):
-    """Looking away at a browser is one distraction, so it is one alert:
-    the window tracker owns the episode and head pose stays quiet, even
-    though the head is turned for many times its threshold."""
-    provider, clock = desk
-    sm, scene, _, _, logged = harness
-
-    sm.start_session()
-    qtbot.waitUntil(lambda: sm.state == SessionState.FOCUS, timeout=_WAIT_MS)
-    provider.window = _BROWSER
-    polls = provider.polls
-    # The head turns once the watcher has seen the browser: within one
-    # poll in real use, but the test's head-pose threshold is shorter.
-    qtbot.waitUntil(lambda: provider.polls > polls, timeout=_WAIT_MS)
-    scene.head_yaw = 90.0
-    clock.now += WINDOW_DISTRACTION_THRESHOLD_DEFAULT_S + 1.0
-    qtbot.waitUntil(lambda: len(logged) >= 1, timeout=_WAIT_MS)
-    qtbot.wait(1500)  # three times the 0.5 s head-pose threshold
-    scene.head_yaw = 0.0
-
-    events = queries.get_events_for_session(sm.session_id)
-    assert [e.event_type for e in events] == [EVENT_DISTRACTION_WINDOW]
-
-
 def test_a_window_event_alerts_like_any_other(qtbot, desk, silent_sound_player):
     """A window distraction is a distraction: through the real MainWindow
-    it plays the distraction alert the user chose, as head pose does."""
+    it plays the distraction alert the user chose."""
     provider, clock = desk
     ConfigManager().set("alert_distraction", ALERT_SOUND_ONLY)
     window = main_window.MainWindow()

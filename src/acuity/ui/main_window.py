@@ -217,11 +217,6 @@ class MainWindow(QMainWindow):
         sm.state_changed.connect(self._on_state_changed)
         sm.fatigue_rest_prompt.connect(self._on_fatigue_rest_prompt)
 
-        # ── SettingsTab → CVPipelineThread (desk writing mode) ──
-        # The pipeline is created lazily per focus cycle; forward the
-        # signal through the session manager's current pipeline reference.
-        self._settings_tab.desk_writing_mode_changed.connect(self._on_desk_writing_mode_changed)
-
         # ── SettingsTab → CVPipelineThread (debug overlay) ────
         self._settings_tab.debug_overlay_changed.connect(self._on_debug_overlay_changed)
 
@@ -234,18 +229,6 @@ class MainWindow(QMainWindow):
         ft.set_context_phase("idle")
 
     # ── Slot: Start requested ──────────────────────────────────────
-
-    def _on_desk_writing_mode_changed(self, enabled: bool) -> None:
-        """Forward desk-writing-mode toggle to the live pipeline.
-
-        The pipeline is created per focus cycle.  If no session is
-        running the config is already persisted by SettingsTab, so the
-        next pipeline will pick it up from ConfigManager.
-        """
-        pipeline = self._session_mgr.pipeline
-        if pipeline is not None:
-            pipeline.set_desk_writing_mode(enabled)
-            log.debug("Desk writing mode forwarded to pipeline: %s", enabled)
 
     def _on_flip_camera_changed(self, enabled: bool) -> None:
         """Persist the mirror-camera switch and forward it to the pipeline.

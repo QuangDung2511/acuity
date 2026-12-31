@@ -18,16 +18,6 @@ APP_VERSION = "1.0.0"
 # calibration that captures the per-user baselines.
 CALIBRATION_DURATION_S = 10  # seconds
 
-# ── Focus / Distraction — Head Pose (Trigger A) ────────────────
-# How long the head must stay turned away before a "looking away" alert.
-# The minimum rose from 5 s to 10 s and the default from 15 s to 20 s
-# because the 5 s setting fired on every glance at notes (private
-# corpus, n=1).  The new values themselves are an unmeasured default,
-# tune from labels.  The 300 s ceiling is an unmeasured default.
-HEAD_POSE_THRESHOLD_MIN_S = 10  # seconds
-HEAD_POSE_THRESHOLD_MAX_S = 300  # seconds
-HEAD_POSE_THRESHOLD_DEFAULT_S = 20  # seconds
-
 # ── Focus / Distraction — Foreground Window ────────────────────
 # How long the foreground window must stay off the user's focus rules
 # before a window-distraction alert, counting unfocused time only.
@@ -39,12 +29,6 @@ WINDOW_DISTRACTION_THRESHOLD_DEFAULT_S = 30  # seconds
 # a quick peek back does not reset it.  Unmeasured default, tune from
 # labels.
 WINDOW_RETURN_GRACE_S = 3  # seconds
-
-# ── Desk Writing Mode ──────────────────────────────────────────
-# When enabled, suppresses head-pose distraction (Trigger A) and
-# PRESENT_NO_FACE distraction timing so notebook / desk work
-# does not generate false alerts.
-DESK_WRITING_MODE_DEFAULT = False
 
 # ── Fatigue — Microsleep ────────────────────────────────────────
 # The gates below are applied in order to a candidate eyes-closed
@@ -451,6 +435,8 @@ ALERT_DEFAULT_FATIGUE = ALERT_NOTIFICATION_AND_SOUND  # "Notification + Sound" �
 DB_FILENAME = "acuity.db"
 
 # Event type identifiers (Table Events → event_type column)
+# Head-pose distraction was removed (ADR 0005); the type stays so the
+# events past sessions hold stay readable in Insights.
 EVENT_DISTRACTION_POSE = "Distraction_Pose"
 # Foreground window off the user's focus rules.  Fired by the window
 # engine; alerts and Insights already handle it.

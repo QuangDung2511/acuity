@@ -4,9 +4,6 @@
 #   • While running, ask the foreground provider which window is in
 #     front once a second, classify it against the focus rules and feed
 #     the verdict to a WindowDistractionEngine.
-#   • Emit foreground_state_changed when the verdict changes, so the
-#     session manager can tell the pipeline (head pose pauses while the
-#     window tracker owns an episode).
 #   • Emit event_detected with an EventData when an episode fires, the
 #     same payload the pipeline emits, so storing, alerting and review
 #     work unchanged.
@@ -17,14 +14,14 @@
 # Design:
 #   • The session manager starts and stops it: it runs only in FOCUS.
 #     Each start builds a fresh engine (no episode carries over a rest,
-#     an absence or a pause) and polls at once, so a new pipeline hears
-#     the current verdict without waiting a second.
+#     an absence or a pause) and polls at once, so a window already in
+#     front when focus starts counts from that moment.
 #   • Settings are read from config at each start: the on/off switch,
 #     the rules, the threshold and title logging.  A change made in
 #     Settings applies from the next entry to FOCUS, which every pause,
 #     absence and rest goes through.
-#   • Off, or no rules: the verdict is UNKNOWN, which leaves head pose
-#     alone and never fires, and the foreground window is not read.
+#   • Off, or no rules: the verdict is UNKNOWN, which never fires, and
+#     the foreground window is not read.
 #     Saved rules that no longer parse count as no rules, with a
 #     warning in the log (the Settings tab shows it too).
 #   • A provider that is not available (macOS, Linux in v1) reports
@@ -76,13 +73,10 @@ class FocusWatcher(QObject):
 
     Signals
     -------
-    foreground_state_changed(ForegroundState)
-        The verdict changed, or the watcher just started.
     event_detected(EventData)
         A window-distraction episode passed the threshold.
     """
 
-    foreground_state_changed = Signal(object)
     event_detected = Signal(object)
 
     def __init__(
@@ -149,7 +143,6 @@ class FocusWatcher(QObject):
         if state is not self._state:
             self._state = state
             log.debug("Foreground state: %s.", state.value)
-            self.foreground_state_changed.emit(state)
 
         if self._log_titles and info is not None and info != self._logged_window:
             self._logged_window = info

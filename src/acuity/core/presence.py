@@ -15,13 +15,12 @@
 #
 # Used by:
 #   - cv_pipeline.py         (per-frame presence determination)
-#   - distraction_engine.py  (decides whether to count as deviation)
 #   - fatigue_engine.py      (pauses blink tracker during no-face)
 #
 # Design rationale:
 #   This module is intentionally a standalone pure-logic module with
-#   zero ML dependencies.  Both cv_pipeline.py and distraction_engine
-#   need the fusion logic; placing it here avoids circular imports
+#   zero ML dependencies.  Both cv_pipeline.py and fatigue_engine.py
+#   read the fusion result; placing it here avoids circular imports
 #   and keeps the rule in exactly one place.
 # ─────────────────────────────────────────────────────────────────
 from __future__ import annotations
@@ -45,9 +44,8 @@ class PresenceState(Enum):
         Face is visible — all engines operate normally.
     PRESENT_NO_FACE
         Body (shoulders/torso) is visible but face is not — the
-        user is physically present but looking away from the screen.
-        The distraction timer should run; the Away timer should NOT
-        start.
+        user is physically present, the face turned away or out of
+        frame.  The Away timer should NOT start.
     ABSENT
         Neither face nor body is visible — the user may have left.
         The Away countdown should begin.

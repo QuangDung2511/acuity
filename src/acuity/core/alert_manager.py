@@ -15,14 +15,12 @@
 #   notification_and_sound — both toast and sound
 #
 # Per-category config keys (from ConfigManager):
-#   alert_distraction     → applies to Distraction_Pose + Distraction_Window
+#   alert_distraction     → applies to Distraction_Window
 #   alert_fatigue         → applies to Fatigue (alert) events
 #   alert_fatigue_warning → applies to Fatigue_Warning events
 #
-# The two distraction channels share one setting and one sound: to the
-# user both mean "you stopped working", and a separate window setting
-# would ask them to tune two things for one habit.  Each keeps its own
-# toast text.
+# Head-pose distraction is gone (ADR 0005): a Distraction_Pose event,
+# which only past sessions hold, has no alert category.
 #
 # Custom audio config keys (each falls back to the bundled default
 # sound in assets/sounds/ when unset — see SoundPlayer):
@@ -51,7 +49,6 @@ from acuity.utils.constants import (
     ALERT_NOTIFICATION_ONLY,
     ALERT_SOUND_ONLY,
     APP_NAME,
-    EVENT_DISTRACTION_POSE,
     EVENT_DISTRACTION_WINDOW,
     EVENT_FATIGUE,
     EVENT_FATIGUE_WARNING,
@@ -65,7 +62,6 @@ log = get_logger(__name__)
 # the alert mode and custom audio path lookups.
 
 _EVENT_CATEGORY: dict[str, str] = {
-    EVENT_DISTRACTION_POSE: "distraction",
     EVENT_DISTRACTION_WINDOW: "distraction",
     EVENT_FATIGUE: "fatigue",
     EVENT_FATIGUE_WARNING: "fatigue_warning",  # separate category from alert-tier fatigue
@@ -73,7 +69,6 @@ _EVENT_CATEGORY: dict[str, str] = {
 
 # Human-readable titles for toast notifications.
 _NOTIFY_TITLES: dict[str, str] = {
-    EVENT_DISTRACTION_POSE: "Distraction — Head Pose",
     EVENT_DISTRACTION_WINDOW: "Distraction — Window",
     EVENT_FATIGUE: "Fatigue Alert",
     EVENT_FATIGUE_WARNING: "Fatigue Warning",
@@ -81,7 +76,6 @@ _NOTIFY_TITLES: dict[str, str] = {
 
 # Notification body templates.
 _NOTIFY_BODIES: dict[str, str] = {
-    EVENT_DISTRACTION_POSE: "Head deviated for {duration:.0f}s.",
     # reason is the app's executable name; window titles never reach it.
     EVENT_DISTRACTION_WINDOW: "Away from your focus apps for {duration:.0f}s ({reason}).",
     EVENT_FATIGUE: "{reason} ({duration:.1f}s).",  # score is debug-only — see plan Decision #5
