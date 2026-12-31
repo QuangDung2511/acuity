@@ -20,21 +20,32 @@
 #   The focus watcher lives as long as SessionManager, so its events are
 #   routed to AlertManager once, here, as each pipeline's are per cycle.
 #
-# Event review (review_events setting, default off):
-#   When a rest starts, MainWindow opens EventReviewDialog for the block
-#   just finished so the user can mark each event Correct / False alarm
-#   while it is still fresh — the rest is the one moment the user has
-#   already stopped working, so asking costs no focus.  At session end it
-#   reviews whatever is left (the final block, or a skipped review).
-#   The labels feed the per-detector precision on the Insights tab.
-#   The setting is read when each review would open, so turning it on
-#   mid-session applies from the next rest.
+# Rest prompts: when a rest starts, and at session end for the last
+# block, MainWindow opens up to two prompts, one after another, about
+# the block just finished.  The rest is the one moment the user has
+# already stopped working, so asking costs no focus.  Each setting is
+# read when its prompt would open, so turning one on mid-session
+# applies from the next rest.
+#
+#   1. Sleepiness rating (ask_sleepiness_rating, default off):
+#      SleepinessRatingDialog asks how sleepy the user was in the block,
+#      on the Karolinska scale, and the answer is saved with the block.
+#      It opens first, so going over the alerts does not colour the
+#      answer.  Each block is asked about once: a block whose rest
+#      already asked (answered or skipped) is not asked again at
+#      session end.
+#   2. Event review (review_events, default off): EventReviewDialog,
+#      to mark each event Correct / False alarm while it is still fresh.
+#      At session end it reviews whatever is left (the final block, or a
+#      skipped review).  The labels feed the per-detector precision on
+#      the Insights tab.
 #
 # Thread: GUI.
 # ─────────────────────────────────────────────────────────────────
 from __future__ import annotations
 
 import time
+from datetime import datetime
 
 from PySide6.QtCore import QTimer
 from PySide6.QtGui import QCloseEvent, QKeySequence, QShortcut
@@ -50,6 +61,7 @@ from acuity.ui.tabs.focus_tab import FocusTab
 from acuity.ui.tabs.insights_tab import InsightsTab
 from acuity.ui.tabs.settings_tab import SettingsTab
 from acuity.ui.widgets.event_review_dialog import EventReviewDialog
+from acuity.ui.widgets.sleepiness_rating_dialog import SleepinessRatingDialog
 from acuity.utils.config import ConfigManager
 from acuity.utils.constants import (
     APP_NAME,
@@ -118,6 +130,10 @@ class MainWindow(QMainWindow):
         # review (next rest, or session end) only lists what is new.
         # A skipped review adds nothing, so its events come back.
         self._reviewed_event_ids: set[int] = set()
+
+        # The last block asked for a sleepiness rating, so session end
+        # does not ask again about a block its rest already asked about.
+        self._rating_asked_block_id = 0
 
         self._setup_wiring()
 
@@ -198,7 +214,7 @@ class MainWindow(QMainWindow):
         sm.event_logged.connect(ft.on_event)
         sm.session_ended.connect(ft.on_session_ended)
         sm.session_ended.connect(self._insights_tab.refresh)
-        sm.session_ended.connect(self._on_session_ended_review)
+        sm.session_ended.connect(self._on_session_ended_prompts)
 
         # Away signal: show dialog, then route user choice back to SM.
         sm.user_away.connect(self._on_user_away)
@@ -341,7 +357,7 @@ class MainWindow(QMainWindow):
             ft.on_camera_released("Camera off — resting")
             # Deferred: REST is announced from inside _enter_rest, before
             # the rest countdown starts.
-            QTimer.singleShot(0, self._review_block)
+            QTimer.singleShot(0, self._open_rest_prompts)
 
         elif state_name == SessionState.PAUSED.name:
             ft.on_timer_label("Paused")
@@ -412,7 +428,30 @@ class MainWindow(QMainWindow):
         else:
             self._focus_tab.on_calibration_done()
 
-    # ── Event review (rest start / session end) ────────────────────
+    # ── Rest prompts (rest start / session end) ────────────────────
+
+    def _open_rest_prompts(self) -> None:
+        """Rest started: rating, then review, for the block just finished."""
+        if self._session_mgr.state != SessionState.REST:
+            return  # the rest was already left (e.g. skipped instantly)
+        self._ask_rating(self._session_mgr.block_id)
+        # The rest can end while the rating is open; _review_block checks
+        # REST again, and session end reviews what that skips.
+        self._review_block()
+
+    def _ask_rating(self, block_id: int) -> None:
+        """Ask how sleepy the user was in *block_id*, once per block."""
+        if not ConfigManager().get_bool("ask_sleepiness_rating"):
+            return
+        if block_id in (0, self._rating_asked_block_id):
+            return  # no block yet, or this one's rest already asked
+        self._rating_asked_block_id = block_id
+        asked_at = datetime.now().isoformat(timespec="seconds")
+        dialog = SleepinessRatingDialog(parent=self)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            queries.save_sleepiness_rating(block_id, dialog.rating(), asked_at)
+        else:
+            log.info("Sleepiness rating skipped (block_id=%d).", block_id)
 
     def _review_block(self) -> None:
         """Rest started — review the events of the block just finished."""
@@ -453,18 +492,20 @@ class MainWindow(QMainWindow):
             )
         return True
 
-    def _on_session_ended_review(self) -> None:
-        """Queue the review of whatever this session has left.
+    def _on_session_ended_prompts(self) -> None:
+        """Queue the session-end prompts: the last block, and what is left.
 
         Deferred one event-loop turn: session_ended is emitted from inside
         end_session, which only returns the state machine to IDLE after
         the emit.  A modal opened here would hold it in ENDED.
         """
         session_id = self._session_mgr.session_id
-        QTimer.singleShot(0, lambda: self._review_session(session_id))
+        block_id = self._session_mgr.block_id
+        QTimer.singleShot(0, lambda: self._open_session_end_prompts(session_id, block_id))
 
-    def _review_session(self, session_id: int) -> None:
-        """Ask for labels on the session's not-yet-reviewed events."""
+    def _open_session_end_prompts(self, session_id: int, block_id: int) -> None:
+        """Rate the last block, then label the session's not-yet-reviewed events."""
+        self._ask_rating(block_id)
         if ConfigManager().get_bool("review_events"):
             self._ask_labels(session_id, "Session review.")
         self._reviewed_event_ids.clear()

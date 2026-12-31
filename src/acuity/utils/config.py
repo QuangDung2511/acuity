@@ -77,6 +77,9 @@ class ConfigManager:
         # Event review: ask the user to rate each alert at rest and session
         # end, so Insights can show each detector's precision on them.
         "review_events": ("alerts/review_events", False),
+        # Sleepiness rating: ask at rest and session end how sleepy the user
+        # was in the block just ended (the fatigue model's reference).
+        "ask_sleepiness_rating": ("alerts/ask_sleepiness_rating", False),
         # Window tracking.  Rules are a JSON list of {"kind", "pattern"}
         # (read with get_json).  Window titles stay out of the log
         # unless the user turns title logging on.

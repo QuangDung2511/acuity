@@ -222,6 +222,14 @@ class SessionManager(QObject):
         return self._block_number
 
     @property
+    def block_id(self) -> int:
+        """The current focus block's id, or the last one's once it ends.
+
+        0 until the session's first block starts.
+        """
+        return self._block_id
+
+    @property
     def mode(self) -> str:
         return self._mode
 
@@ -253,6 +261,7 @@ class SessionManager(QObject):
         self._mode = self._cfg.get_str("session_mode")
         self._session_id = queries.create_session(mode=self._mode)
         self._block_number = 0
+        self._block_id = 0
         self._total_focus_s = 0.0
         self._total_rest_s = 0.0
         self._calibration = None

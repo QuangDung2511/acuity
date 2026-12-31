@@ -6,9 +6,11 @@
 #   idle → calibrating → focus → window event → DB row → rest
 #        → second block (fresh pipeline) → one more event → end
 #
-# and, through the real MainWindow, the event review: with the
-# review_events setting on, the review dialog is requested at rest
-# start and at session end; with it off, never.
+# and, through the real MainWindow, the prompts at rest start and
+# session end: with the review_events setting on, the review dialog is
+# requested at both; with it off, never.  With ask_sleepiness_rating
+# on, the sleepiness rating opens first, before the review, and its
+# answer is saved with the block it describes; with it off, never.
 #
 # Seams:
 #   • Frame source: acuity.system.camera.open_source is replaced by a
@@ -24,6 +26,8 @@
 #     seconds, not 30 s.
 #   • Review dialog: replaced by a stand-in that records what it was
 #     asked to show and returns "Skip", since a real modal would block.
+#     The rating dialog likewise, answering with a scripted point, and
+#     the rest-complete prompt answers "Start Next Block".
 #     The sound player is stubbed too (conftest.silent_sound_player).
 #
 #   • Foreground window: acuity.system.foreground.create_foreground is
@@ -319,6 +323,133 @@ def test_review_dialog_follows_the_review_events_setting(
         ]
     else:
         assert _FakeReviewDialog.requests == []
+
+
+@pytest.fixture()
+def rest_prompts(monkeypatch):
+    """The rating and review dialogs, both stood in for, logging into one
+    list so a test sees the order they opened in.  The rating answers
+    with the next point the test scripts (None: Skip); the review skips.
+
+    Yields (opened, answers).
+    """
+    opened: list[str] = []
+    answers: list[int | None] = []
+
+    class Rating:
+        def __init__(self, parent=None) -> None:
+            opened.append("rating")
+            self._rating = answers.pop(0)
+
+        def exec(self) -> QDialog.DialogCode:
+            if self._rating is None:
+                return QDialog.DialogCode.Rejected
+            return QDialog.DialogCode.Accepted
+
+        def rating(self) -> int | None:
+            return self._rating
+
+    class Review:
+        def __init__(self, events, status, parent=None) -> None:
+            opened.append(status)
+
+        def exec(self) -> QDialog.DialogCode:
+            return QDialog.DialogCode.Rejected
+
+        def labels(self) -> dict[int, str]:
+            return {}
+
+    monkeypatch.setattr(main_window, "SleepinessRatingDialog", Rating)
+    monkeypatch.setattr(main_window, "EventReviewDialog", Review)
+    return opened, answers
+
+
+def _window_in_session(qtbot, monkeypatch):
+    """A real MainWindow with a session in its first focus block."""
+    window = main_window.MainWindow()
+    qtbot.addWidget(window)
+    monkeypatch.setattr(window._focus_tab, "show_rest_complete_dialog", lambda: True)
+    sm = window._session_mgr
+    logged: list[str] = []
+    sm.event_logged.connect(logged.append)
+    sm.start_session()
+    qtbot.waitUntil(lambda: sm.state == SessionState.FOCUS, timeout=_WAIT_MS)
+    return sm, logged
+
+
+def test_the_sleepiness_rating_comes_first_and_is_saved_with_its_block(
+    qtbot, monkeypatch, desk, silent_sound_player, rest_prompts
+):
+    """The rating is the fatigue model's reference, so it must describe
+    the right block: the one just finished at a rest, and the last one at
+    session end, which has no rest.  It opens before the event review,
+    so going over the alerts does not colour how sleepy the user says
+    they were."""
+    provider, clock = desk
+    opened, answers = rest_prompts
+    answers.extend([4, 8])
+    ConfigManager().set("ask_sleepiness_rating", True)
+    ConfigManager().set("review_events", True)
+    sm, logged = _window_in_session(qtbot, monkeypatch)
+    _wander_off_until_logged(qtbot, provider, clock, logged, 1)  # something to review
+
+    sm.request_rest()
+    qtbot.wait(100)  # the rest prompts open one event-loop turn after REST
+    sm.skip_rest()  # the rest-complete stand-in starts the next block
+    qtbot.waitUntil(lambda: sm.state == SessionState.FOCUS, timeout=_WAIT_MS)
+    session_id = sm.session_id
+    sm.end_session()
+    qtbot.wait(100)  # and the session-end prompts one turn after that
+
+    assert opened == ["rating", "Block 1 review.", "rating", "Session review."]
+    first, second = queries.get_blocks_for_session(session_id)
+    ratings = queries.get_sleepiness_ratings_for_session(session_id)
+    assert [(r.block_id, r.rating) for r in ratings] == [
+        (first.block_id, 4),
+        (second.block_id, 8),
+    ]
+
+
+def test_with_the_rating_off_the_rests_never_ask_it(
+    qtbot, monkeypatch, desk, silent_sound_player, rest_prompts
+):
+    """The rating is opt-in: with it off, the review still opens at the
+    rest and at session end, and no sleepiness prompt comes before it."""
+    provider, clock = desk
+    opened, _ = rest_prompts
+    ConfigManager().set("review_events", True)
+    sm, logged = _window_in_session(qtbot, monkeypatch)
+    _wander_off_until_logged(qtbot, provider, clock, logged, 1)
+
+    sm.request_rest()
+    qtbot.wait(100)
+    session_id = sm.session_id
+    sm.end_session()
+    qtbot.wait(100)
+
+    assert opened == ["Block 1 review.", "Session review."]
+    assert queries.get_sleepiness_ratings_for_session(session_id) == []
+
+
+def test_a_block_asked_about_at_its_rest_is_not_asked_again_at_session_end(
+    qtbot, monkeypatch, desk, silent_sound_player, rest_prompts
+):
+    """Ending the session during a rest leaves no new block to rate: the
+    block was already asked about when the rest began.  A Skip there is
+    the user's answer too, so nothing is stored and nothing re-asked."""
+    opened, answers = rest_prompts
+    answers.append(None)
+    ConfigManager().set("ask_sleepiness_rating", True)
+    sm, _ = _window_in_session(qtbot, monkeypatch)
+
+    sm.request_rest()
+    qtbot.wait(100)
+    session_id = sm.session_id
+    sm.end_session()
+    qtbot.wait(100)
+
+    assert opened == ["rating"]
+    assert queries.get_sleepiness_ratings_for_session(session_id) == []
 
 
 # ── Window tracker ──────────────────────────────────────────────

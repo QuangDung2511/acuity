@@ -12,7 +12,7 @@ import logging
 
 import pytest
 from PySide6.QtCore import QSettings
-from PySide6.QtWidgets import QAbstractButton, QLabel, QPushButton
+from PySide6.QtWidgets import QAbstractButton, QCheckBox, QLabel, QPushButton
 
 from acuity.core.camera import CameraManager
 from acuity.core.focus_rules import FocusRule, rules_from_data
@@ -143,6 +143,22 @@ def test_capturing_the_current_window_saves_the_rule_the_tracker_reads(
         lambda: rules_from_data(ConfigManager().get_json("focus_rules")) == [expected],
         timeout=2000,
     )
+
+
+def test_the_sleepiness_rating_is_off_until_the_user_turns_it_on(qtbot, no_device_scan):
+    """The rating is one more prompt at every rest, so nobody gets it
+    unasked; ticking the box is what makes the rests ask."""
+    tab = SettingsTab()
+    qtbot.addWidget(tab)
+    box = next(
+        b for b in tab.findChildren(QCheckBox) if b.text() == "Ask me how sleepy I was at each rest"
+    )
+    assert not box.isChecked()
+    assert ConfigManager().get_bool("ask_sleepiness_rating") is False
+
+    box.click()
+
+    assert ConfigManager().get_bool("ask_sleepiness_rating") is True
 
 
 def test_head_pose_settings_are_gone_and_old_values_are_ignored(qtbot, no_device_scan, caplog):
