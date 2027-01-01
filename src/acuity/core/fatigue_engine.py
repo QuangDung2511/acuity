@@ -1309,7 +1309,7 @@ class FatigueEngine:
         (p99 ~0.40, private corpus, n=1), so the ramp never left its bottom
         third and this signal's median contribution was 0.000.  See
         docs/decisions/0004-fatigue-score-and-tiers.md for the
-        distributions and the FHWA/FMCSA anchoring.
+        distributions and the evidence behind 0.40.
         """
         p = self.perclos
         if p <= PERCLOS_GATE:

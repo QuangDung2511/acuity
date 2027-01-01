@@ -107,7 +107,7 @@ Caveat: there is no recorded, labelled sleep episode, so recall is unmeasured. A
 
 ### PERCLOS gate: 0.15 over 30 s, excluding the episode (`PERCLOS_GATE`)
 
-A microsleep fires only if the eyes were under the blink threshold for at least 15 % of the last 30 s (the FMCSA figure). The gate is evaluated **excluding the candidate episode's own closed time** (`_perclos_excluding`).
+A microsleep fires only if the eyes were under the blink threshold for at least 15 % of the last 30 s. The 0.15 is the "drowsy" line from Wierwille's 1994 NHTSA driving-simulator work, drawn by inspecting the data against each subject's driving, so it is not a clinical criterion. It was also set on P80 PERCLOS (eyes at least 80 % shut, over 1-minute intervals), a stricter measure than this one (ADR 0006). The gate is evaluated **excluding the candidate episode's own closed time** (`_perclos_excluding`).
 
 Measured against the full window it is partly self-confirming: a 1.5 s closure contributes 1.5/30 = 0.05 of the 0.15 it must clear, and contributes more the longer it runs. 10 of 13 microsleep fires in the older logs landed in a 0.150–0.174 band, four at exactly 0.150: the signature of a tripwire tripped by its own trigger. Of the 7 whose window could be reconstructed, removing the episode's own contribution drops 4 below the gate. The fatigue score at fire never exceeded 0.50 in any of the 13.
 

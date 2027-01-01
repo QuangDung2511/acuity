@@ -137,7 +137,13 @@ EAR_BLINK_THRESHOLD = 0.21
 # threshold for at least PERCLOS_GATE fraction of the last PERCLOS_WINDOW_S
 # seconds.  This filters isolated episodes (likely false positives) from
 # genuinely sustained drowsiness.
-# Source: FMCSA research uses 15% as the clinically validated boundary.
+# Source: 0.15 is the "drowsy" line from Wierwille's 1994 NHTSA simulator
+# driving work, drawn by inspecting the data against each subject's
+# driving: not a clinical criterion.  It was set on P80 PERCLOS (eyes at
+# least 80% shut, over 1-minute intervals).  This PERCLOS counts every
+# frame under the blink threshold (about 30% shut) over 30 s, so for this
+# measure the value is an unmeasured default, tune from labels.  See
+# docs/decisions/0006-fatigue-standards-departures.md.
 #
 # The gate is evaluated EXCLUDING the candidate episode's own closed time
 # (fatigue_engine._perclos_excluding), and the value below assumes that.
@@ -158,13 +164,14 @@ PERCLOS_GATE = 0.15  # fraction — minimum closed-eye time to confirm
 # It used to be an implicit 1.0 — eyes shut for a whole 30 s window, which
 # is sleep, not drowsiness — so the heaviest-weighted signal sat at a
 # median of 0.000 and delivered ~30% of its weight even at severe closure
-# (PERCLOS p99 0.407, private corpus, n=1).  0.40 is the FHWA/FMCSA
-# severe-drowsiness region, the same literature as the 0.15 gate.
+# (PERCLOS p99 0.407, private corpus, n=1).
 #
 # The *structural* finding transfers (the old anchor is unreachable for
-# anyone); the exact 0.40 is literature-anchored, not corpus-fitted, and
-# sweeping 0.30–0.45 barely moves the warning rate.  Do not re-tune it off
-# a single session.  See docs/decisions/0004-fatigue-score-and-tiers.md.
+# anyone).  The exact 0.40 is neither sourced nor fitted to labels: no
+# source was found for 0.40 as a severe-drowsiness level.  Sweeping
+# 0.30–0.45 barely moves the warning rate (private corpus, n=1).  Do not
+# re-tune it off a single session.  See
+# docs/decisions/0004-fatigue-score-and-tiers.md.
 PERCLOS_SIGNAL_SATURATION = 0.40  # fraction — PERCLOS mapping to signal 1.0
 
 # Minimum cooldown (seconds) between any two fatigue alerts
