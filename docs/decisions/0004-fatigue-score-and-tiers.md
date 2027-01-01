@@ -25,9 +25,11 @@ The PERCLOS signal ramped from the 0.15 gate to an implicit 1.0. PERCLOS 1.0 is 
 | PERCLOS | 0.816 | 0.407 | 0.217 | 0.079 |
 | signal (old ramp) | 0.783 | 0.302 | 0.079 | 0.000 |
 
-A worked example at PERCLOS 0.404 (drowsy by any published criterion): old signal 0.299, contributing 0.116 of a possible 0.389; new signal 1.000. 0.40 is the FHWA/FMCSA severe-drowsiness region — the same literature as the 0.15 gate — so the ramp spans gate → severe instead of gate → asleep.
+A worked example at PERCLOS 0.404: old signal 0.299, contributing 0.116 of a possible 0.389; new signal 1.000. The ramp now tops out near the corpus p99 instead of at eyes shut for a whole window.
 
-The structural finding transfers (the old anchor is unreachable for anyone); the exact 0.40 is literature-anchored, not corpus-fitted. Sweeping 0.30–0.45 moves the warning rate only 2.37 → 2.56/hour. Corpus effect: warnings 23 (1.45/h) → 31 (1.95/h).
+No published source was found for 0.40 as a severe-drowsiness level: none of the PERCLOS reports from FHWA (1998), NHTSA (Wierwille, 1994) or Carnegie Mellon (2005) names one. The nearest figure is a clipping value: the highest PERCLOS in Wierwille's validation data was about 0.45, measured as P80, which is not this quantity. ADR 0006 gives the references.
+
+The structural finding transfers (the old anchor is unreachable for anyone). The exact 0.40 is neither sourced nor fitted to labels. Sweeping 0.30–0.45 moves the warning rate only 2.37 → 2.56/hour. Corpus effect: warnings 23 (1.45/h) → 31 (1.95/h).
 
 ### Tier sustain is a duty cycle over 30 s (`FATIGUE_SUSTAIN_WINDOW_S`)
 
