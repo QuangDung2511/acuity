@@ -19,6 +19,13 @@
 #     will not name the owning process (rare with the limited access
 #     right; protected system processes, for one), app is "" and the
 #     title is still returned.
+#   • Store apps (Calculator, Settings, Photos) show in a frame owned by
+#     applicationframehost.exe, so they are named by the process that
+#     owns a child window of the frame; only that host's frames are
+#     treated so, since ordinary apps embed other processes' windows too
+#     (WebView2).  When Windows will not say, for example while the app
+#     is suspended, the host's name stands.  _app_path() resolves any
+#     window this way, so an open-window listing can reuse it.
 #   • macOS (pyobjc) and Linux X11 (python-xlib) are stubs with
 #     available=False for v1.  current() returns None, so the tracker
 #     sees "no information" rather than a guess.
@@ -52,6 +59,8 @@ _WAYLAND_REASON = "window tracking is not supported on Wayland"
 _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 # Longest NT path in UTF-16 units, so a long-path install still fits.
 _MAX_IMAGE_PATH = 32768
+# Owns the frame window of every Store app.
+_STORE_APP_HOST = "applicationframehost.exe"
 
 
 @dataclass(frozen=True)
@@ -104,28 +113,65 @@ class _WindowsForeground(ForegroundProvider):
 
     def _app_name(self, hwnd) -> str:
         """Lowercased executable basename, or "" if Windows will not say."""
-        pid = ctypes.c_uint32(0)
-        self._user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-        if not pid.value:
+        # ntpath, not os.path: the image path is a Windows path whatever
+        # OS the tests run on.
+        return ntpath.basename(self._app_path(hwnd)).lower()
+
+    def _app_path(self, hwnd) -> str:
+        """Image path of the app a window shows, or "" if Windows will not say.
+
+        For a Store app's frame that is the process owning a child window
+        of the frame.  When Windows will not say which (a suspended app's
+        window leaves the frame), it is the host's path, so a rule on the
+        host still matches.
+        """
+        pid = self._window_pid(hwnd)
+        if not pid:
             log.debug("Foreground: window has no owning process.")
             return ""
-        handle = self._kernel32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid.value)
+        path = self._image_path(pid)
+        if ntpath.basename(path).lower() != _STORE_APP_HOST:
+            return path
+        hosted_pid = self._hosted_pid(hwnd, pid)
+        hosted_path = self._image_path(hosted_pid) if hosted_pid else ""
+        if not hosted_path:
+            log.debug("Foreground: no hosted app in the frame of process %d; naming the host.", pid)
+            return path
+        return hosted_path
+
+    def _hosted_pid(self, hwnd, host_pid: int) -> int:
+        """PID owning the first child of hwnd not owned by host_pid, or 0."""
+        child = self._user32.FindWindowExW(hwnd, None, None, None)
+        while child:
+            pid = self._window_pid(child)
+            if pid and pid != host_pid:
+                return pid
+            child = self._user32.FindWindowExW(hwnd, child, None, None)
+        return 0
+
+    def _window_pid(self, hwnd) -> int:
+        """PID owning hwnd, or 0 if Windows will not say."""
+        pid = ctypes.c_uint32(0)
+        self._user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        return pid.value
+
+    def _image_path(self, pid: int) -> str:
+        """Full image path of a process, or "" if Windows will not say."""
+        handle = self._kernel32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
         if not handle:
             # Happens for some protected processes; logged with the PID
             # only, never the title.
-            log.debug("Foreground: cannot open process %d.", pid.value)
+            log.debug("Foreground: cannot open process %d.", pid)
             return ""
         try:
             buf = ctypes.create_unicode_buffer(_MAX_IMAGE_PATH)
             size = ctypes.c_uint32(_MAX_IMAGE_PATH)
             if not self._kernel32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)):
-                log.debug("Foreground: cannot read image name of process %d.", pid.value)
+                log.debug("Foreground: cannot read image name of process %d.", pid)
                 return ""
         finally:
             self._kernel32.CloseHandle(handle)
-        # ntpath, not os.path: the image path is a Windows path whatever
-        # OS the tests run on.
-        return ntpath.basename(buf.value).lower()
+        return buf.value
 
 
 def _prototype(fn, argtypes: list, restype) -> None:
@@ -155,6 +201,7 @@ def create_foreground() -> ForegroundProvider:
         _prototype(user32.GetWindowTextLengthW, [hwnd], ctypes.c_int)
         _prototype(user32.GetWindowTextW, [hwnd, ctypes.c_wchar_p, ctypes.c_int], ctypes.c_int)
         _prototype(user32.GetWindowThreadProcessId, [hwnd, ctypes.POINTER(dword)], dword)
+        _prototype(user32.FindWindowExW, [hwnd, hwnd, ctypes.c_wchar_p, ctypes.c_wchar_p], hwnd)
         _prototype(kernel32.OpenProcess, [dword, ctypes.c_int, dword], handle)
         _prototype(
             kernel32.QueryFullProcessImageNameW,
