@@ -36,10 +36,10 @@ WINDOW_RETURN_GRACE_S = 3  # seconds
 # docs/decisions/0001-microsleep-and-sleep-gates.md.
 
 # Microsleep = at least this much continuous *shut* time (see
-# MICROSLEEP_SHUT_RATIO).  The academic 0.4 s boundary is hit by extended
-# blinks and landmark jitter; at 1.0 s, 23 of 81 long closures were slow
-# blinks and downward glances in the 1.00–1.25 s band (private corpus,
-# n=1).  1.5 s is still inside the clinical microsleep range (1.5–3 s).
+# MICROSLEEP_SHUT_RATIO).  A 0.4 s threshold is hit by extended blinks and
+# landmark jitter; at 1.0 s, 23 of 81 long closures were slow blinks and
+# downward glances in the 1.00–1.25 s band (private corpus, n=1).  1.5 s
+# sits inside Euro NCAP's 1–2 s microsleep band.
 MICROSLEEP_THRESHOLD_S = 1.5  # seconds — eyes-closed duration
 
 # Fraction of the blink threshold below which the eye counts as SHUT.
@@ -142,7 +142,8 @@ EAR_BLINK_THRESHOLD = 0.21
 # driving: not a clinical criterion.  It was set on P80 PERCLOS (eyes at
 # least 80% shut, over 1-minute intervals).  This PERCLOS counts every
 # frame under the blink threshold (about 30% shut) over 30 s, so for this
-# measure the value is an unmeasured default, tune from labels.  See
+# measure the 0.15 itself is an unmeasured default, tune from labels; the
+# measurements below are about how it is evaluated.  See
 # docs/decisions/0006-fatigue-standards-departures.md.
 #
 # The gate is evaluated EXCLUDING the candidate episode's own closed time
@@ -168,10 +169,10 @@ PERCLOS_GATE = 0.15  # fraction — minimum closed-eye time to confirm
 #
 # The *structural* finding transfers (the old anchor is unreachable for
 # anyone).  The exact 0.40 is neither sourced nor fitted to labels: no
-# source was found for 0.40 as a severe-drowsiness level.  Sweeping
-# 0.30–0.45 barely moves the warning rate (private corpus, n=1).  Do not
-# re-tune it off a single session.  See
-# docs/decisions/0004-fatigue-score-and-tiers.md.
+# source was found for 0.40 as a severe-drowsiness level.  It sits just
+# under the PERCLOS p99 above, and sweeping 0.30–0.45 barely moves the
+# warning rate (private corpus, n=1).  Do not re-tune it off a single
+# session.  See docs/decisions/0004-fatigue-score-and-tiers.md.
 PERCLOS_SIGNAL_SATURATION = 0.40  # fraction — PERCLOS mapping to signal 1.0
 
 # Minimum cooldown (seconds) between any two fatigue alerts
@@ -196,7 +197,7 @@ FATIGUE_COOLDOWN_S = 60.0  # seconds — alert + microsleep + sleep cooldown
 # score.  See docs/decisions/0004-fatigue-score-and-tiers.md.
 FATIGUE_W_PERCLOS = 0.389  # most validated single indicator (FHWA)
 FATIGUE_W_BLINK_DUR = 0.278  # strong individual predictor
-FATIGUE_W_YAWN = 0.222  # reliable behavioural signal, low FP rate
+FATIGUE_W_YAWN = 0.222  # behavioural; no validation against state sleepiness found
 FATIGUE_W_BLINK_FREQ = 0.111  # supplementary; sensitive to individual variation
 
 # Two-tier alert thresholds.  The tier values, sustain times and warning
