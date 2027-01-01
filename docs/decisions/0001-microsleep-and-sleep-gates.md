@@ -22,7 +22,7 @@ A candidate episode is a stretch where the smoothed `ear_avg` is under the blink
 
 ### Duration: 1.5 s (`MICROSLEEP_THRESHOLD_S`)
 
-The academic blink/microsleep boundary is 0.4 s, but natural extended blinks reach 0.3–0.8 s and 0.4 s is a dozen frames of landmark jitter. 1.0 s was tried first. Of 81 closed-eye runs longer than 1.0 s, 23 fell in the 1.00–1.25 s band and were slow blinks and downward glances, not drowsiness. 1.5 s is still inside the clinical microsleep range (1.5–3 s).
+A 0.4 s threshold is too short: natural extended blinks reach 0.3–0.8 s, and 0.4 s is a dozen frames of landmark jitter. 1.0 s was tried first. Of 81 closed-eye runs longer than 1.0 s, 23 fell in the 1.00–1.25 s band and were slow blinks and downward glances, not drowsiness. 1.5 s sits inside the 1–2 s band Euro NCAP defines for a microsleep (Euro NCAP, *Safe Driving – Driver Engagement Protocol*, v1.2, §1.3; full reference in ADR 0006).
 
 ### What counts as shut: 0.50 × blink threshold (`MICROSLEEP_SHUT_RATIO`)
 

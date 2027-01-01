@@ -27,7 +27,7 @@ The PERCLOS signal ramped from the 0.15 gate to an implicit 1.0. PERCLOS 1.0 is 
 
 A worked example at PERCLOS 0.404: old signal 0.299, contributing 0.116 of a possible 0.389; new signal 1.000. The ramp now tops out near the corpus p99 instead of at eyes shut for a whole window.
 
-No published source was found for 0.40 as a severe-drowsiness level: none of the PERCLOS reports from FHWA (1998), NHTSA (Wierwille, 1994) or Carnegie Mellon (2005) names one. The nearest figure is a clipping value: the highest PERCLOS in Wierwille's validation data was about 0.45, measured as P80, which is not this quantity. ADR 0006 gives the references.
+No published source was found for 0.40 as a severe-drowsiness level: none of the PERCLOS reports read from FHWA (1998), NHTSA (Wierwille, 1994) or Carnegie Mellon (2005) names one. The nearest figure is a clipping value: the highest PERCLOS in Wierwille's validation data was about 0.45, measured as P80, which is not this quantity. ADR 0006 gives the references.
 
 The structural finding transfers (the old anchor is unreachable for anyone). The exact 0.40 is neither sourced nor fitted to labels. Sweeping 0.30–0.45 moves the warning rate only 2.37 → 2.56/hour. Corpus effect: warnings 23 (1.45/h) → 31 (1.95/h).
 
