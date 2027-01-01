@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import logging
+from unittest.mock import MagicMock
 
 import pytest
 from PySide6.QtCore import QSettings
@@ -45,7 +46,7 @@ def test_camera_group_shows_adapter_availability_and_reason(
         lambda: camera.CameraAdapter(backend=0, available=available, reason=reason),
     )
 
-    tab = SettingsTab()
+    tab = SettingsTab(MagicMock())
     qtbot.addWidget(tab)
 
     label = tab.findChild(QLabel, "settingsCameraStatus")
@@ -70,7 +71,7 @@ def test_power_group_shows_adapter_availability_and_reason(
         lambda: power.PowerAdapter(available=available, reason=reason),
     )
 
-    tab = SettingsTab()
+    tab = SettingsTab(MagicMock())
     qtbot.addWidget(tab)
 
     label = tab.findChild(QLabel, "settingsPowerStatus")
@@ -95,7 +96,7 @@ def test_focus_windows_group_shows_adapter_availability_and_reason(
         lambda: ForegroundProvider(available=available, reason=reason),
     )
 
-    tab = SettingsTab()
+    tab = SettingsTab(MagicMock())
     qtbot.addWidget(tab)
 
     label = tab.findChild(QLabel, "settingsForegroundStatus")
@@ -135,7 +136,7 @@ def test_capturing_the_current_window_saves_the_rule_the_tracker_reads(
     monkeypatch.setattr(settings_tab, "_CAPTURE_DELAY_S", 0.01)
     monkeypatch.setattr(SettingsTab, "_ask_rule_kind", lambda self, info: kind)
 
-    tab = SettingsTab()
+    tab = SettingsTab(MagicMock())
     qtbot.addWidget(tab)
     tab.findChild(QPushButton, "settingsFocusCaptureBtn").click()
 
@@ -148,7 +149,7 @@ def test_capturing_the_current_window_saves_the_rule_the_tracker_reads(
 def test_the_sleepiness_rating_is_off_until_the_user_turns_it_on(qtbot, no_device_scan):
     """The rating is one more prompt at every rest, so nobody gets it
     unasked; ticking the box is what makes the rests ask."""
-    tab = SettingsTab()
+    tab = SettingsTab(MagicMock())
     qtbot.addWidget(tab)
     box = next(
         b for b in tab.findChildren(QCheckBox) if b.text() == "Ask me how sleepy I was at each rest"
@@ -174,7 +175,7 @@ def test_head_pose_settings_are_gone_and_old_values_are_ignored(qtbot, no_device
     v01_file.sync()
 
     with caplog.at_level(logging.WARNING):
-        tab = SettingsTab()
+        tab = SettingsTab(MagicMock())
     qtbot.addWidget(tab)
 
     shown = [w.text().lower() for w in tab.findChildren(QAbstractButton)]
@@ -189,7 +190,7 @@ def test_unreadable_saved_rules_are_reported_where_the_user_edits_them(qtbot, no
     ever been made."""
     ConfigManager().set_json("focus_rules", [{"kind": "title", "pattern": "("}])
 
-    tab = SettingsTab()
+    tab = SettingsTab(MagicMock())
     qtbot.addWidget(tab)
 
     error = tab.findChild(QLabel, "settingsFocusRuleError")

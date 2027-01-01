@@ -103,6 +103,10 @@ class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
 
+        # Before the tabs: the Settings tab's Test alerts row fires
+        # through it.  It gets the tray once the tray exists, below.
+        self._alert_mgr = AlertManager(parent=self)
+
         self._setup_window()
         self._setup_tabs()
 
@@ -117,10 +121,9 @@ class MainWindow(QMainWindow):
         self._tray.contextMenu().actions()[0].triggered.disconnect()
         self._tray.contextMenu().actions()[0].triggered.connect(self.show_from_tray)
         self._tray.show()
+        self._alert_mgr.tray_icon = self._tray
 
-        # Session manager + alert manager
         self._session_mgr = SessionManager(parent=self)
-        self._alert_mgr = AlertManager(tray_icon=self._tray, parent=self)
 
         # Previous state name, so _on_state_changed can tell *which*
         # transition into a state it is handling (see the FOCUS branch).
@@ -161,7 +164,7 @@ class MainWindow(QMainWindow):
 
         self._focus_tab = FocusTab(tabs)
         self._insights_tab = InsightsTab(tabs)
-        self._settings_tab = SettingsTab(tabs)
+        self._settings_tab = SettingsTab(self._alert_mgr, tabs)
         tabs.addTab(self._focus_tab, "Focus")
         tabs.addTab(self._insights_tab, "Insights")
         tabs.addTab(self._settings_tab, "Settings")
