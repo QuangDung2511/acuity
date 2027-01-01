@@ -1,15 +1,16 @@
 # Settings Tab — alert config, thresholds, camera, audio, theme.
 # ─────────────────────────────────────────────────────────────────
 # Implements every user-configurable setting: camera device, per-category
-# alert behaviour and audio, what to ask at each rest (event review,
-# sleepiness rating), the away threshold, theme and the debug
-# overlay, and the "Focus windows" group: window tracking
-# on/off, the focus rules (typed, or captured from the window in front),
-# its threshold and title logging.  Also shows whether the camera,
-# power and foreground-window adapters work on this OS, and why not.
+# alert behaviour and audio, the Test alerts row (AlertTester), what to
+# ask at each rest (event review, sleepiness rating), the away
+# threshold, theme and the debug overlay, and the "Focus windows"
+# group: window tracking on/off, the focus rules (typed, or captured
+# from the window in front), its threshold and title logging.  Also
+# shows whether the camera, power and foreground-window adapters work
+# on this OS, and why not.
 #
 # Public API:
-#   SettingsTab(parent=None) → QWidget
+#   SettingsTab(alert_manager, parent=None) → QWidget
 #
 #   Signals:
 #     theme_changed(str)              — "dark" | "light"
@@ -30,6 +31,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
@@ -63,6 +65,7 @@ from acuity.system import foreground as foreground_adapter
 from acuity.system import power as power_adapter
 from acuity.system.foreground import ForegroundInfo
 from acuity.ui.styles.theme import apply_theme
+from acuity.ui.widgets.alert_tester import AlertTester
 from acuity.utils.config import ConfigManager
 from acuity.utils.constants import (
     ALERT_LOG_ONLY,
@@ -83,6 +86,9 @@ from acuity.utils.constants import (
     WINDOW_DISTRACTION_THRESHOLD_MIN_S,
 )
 from acuity.utils.logger import get_logger
+
+if TYPE_CHECKING:
+    from acuity.core.alert_manager import AlertManager
 
 log = get_logger(__name__)
 
@@ -150,7 +156,8 @@ class SettingsTab(QWidget):
     Sections (matching ui_sketches/settings_tab.png):
       1. Alert Config — radio buttons (Log Only / Notification Only /
          Sound Only / Notification + Sound) for Distractions, Fatigue
-         Warning, Fatigue Alert.
+         Warning, Fatigue Alert, and the Test alerts row, which fires
+         each alert through *alert_manager*.
       2. Thresholds — the Away slider.
       3. Audio — custom audio file pickers per alert type.
       4. Camera — device dropdown (populated from CameraManager.list_devices)
@@ -166,9 +173,10 @@ class SettingsTab(QWidget):
     theme_changed = Signal(str)  # "dark" | "light"
     debug_overlay_changed = Signal(bool)  # emitted when debug overlay toggled
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(self, alert_manager: AlertManager, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._cfg = ConfigManager()
+        self._alert_mgr = alert_manager
         self._build_ui()
         self._load_from_config()
 
@@ -231,6 +239,11 @@ class SettingsTab(QWidget):
 
         # ── Fatigue Alert row ────────────────────────────────────
         layout.addLayout(self._make_alert_row("Fatigue Alert", "alert_fatigue"))
+
+        layout.addWidget(self._make_hline())
+
+        # ── Test alerts (fire each one to see and hear it) ────────
+        layout.addWidget(AlertTester(self._alert_mgr))
 
         layout.addWidget(self._make_hline())
 

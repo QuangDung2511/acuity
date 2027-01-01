@@ -11,6 +11,8 @@
 # requested at both; with it off, never.  With ask_sleepiness_rating
 # on, the sleepiness rating opens first, before the review, and its
 # answer is saved with the block it describes; with it off, never.
+# Test alerts fired from the Settings tab, before a session and
+# mid-block, store nothing and leave the session as it was.
 #
 # Seams:
 #   • Frame source: acuity.system.camera.open_source is replaced by a
@@ -31,7 +33,9 @@
 #   • Review dialog: replaced by a stand-in that records what it was
 #     asked to show and returns "Skip", since a real modal would block.
 #     The rating dialog likewise, answering with a scripted point, and
-#     the rest-complete prompt answers "Start Next Block".
+#     the rest-complete prompt answers "Start Next Block".  The test
+#     alerts' away dialog and rest prompt likewise, answering the way
+#     that would end a real block.
 #     The sound player is stubbed too (conftest.silent_sound_player).
 #
 #   • Foreground window: acuity.system.foreground.create_foreground is
@@ -54,7 +58,9 @@
 # event signal itself.  For the window tracker: polling outside FOCUS,
 # window events that never reach the DB or the alerts, a title leaking
 # into the reason or the log, a switched-off tracker still reading
-# windows, and broken saved rules failing silently.
+# windows, and broken saved rules failing silently.  For test alerts: a
+# test reaching the DB, where review and Insights would count it, and a
+# test dialog's answer reaching the session.
 # ─────────────────────────────────────────────────────────────────
 from __future__ import annotations
 
@@ -64,7 +70,8 @@ import time
 
 import numpy as np
 import pytest
-from PySide6.QtWidgets import QDialog
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QDialog, QPushButton
 
 import acuity.core.alert_manager as alert_manager
 import acuity.core.cv_pipeline as cv_pipeline
@@ -79,12 +86,15 @@ from acuity.db import queries
 from acuity.system import camera, foreground
 from acuity.system.foreground import ForegroundInfo, ForegroundProvider
 from acuity.ui import main_window
+from acuity.ui.widgets import alert_tester
+from acuity.ui.widgets.alert_tester import AlertTester
 from acuity.utils.config import ConfigManager
 from acuity.utils.constants import (
     ALERT_SOUND_ONLY,
     EVENT_AWAY,
     EVENT_DISTRACTION_WINDOW,
     EVENT_FATIGUE,
+    SESSION_MODE_FLUID,
     WINDOW_DISTRACTION_THRESHOLD_DEFAULT_S,
 )
 
@@ -545,6 +555,74 @@ def test_a_block_asked_about_at_its_rest_is_not_asked_again_at_session_end(
 
     assert opened == ["rating"]
     assert queries.get_sleepiness_ratings_for_session(session_id) == []
+
+
+# ── Test alerts ─────────────────────────────────────────────────
+
+
+def test_test_alerts_store_nothing_and_leave_the_session_alone(
+    qtbot, monkeypatch, desk, silent_sound_player
+):
+    """A test alert has no detector behind it, so it must never reach the
+    database, where event review and Insights would count it.  Fired
+    before a session it starts none.  Fired mid-block, with each dialog
+    answered the way that ends a real block (End Session, Take Rest), it
+    changes nothing: the block stays in focus and its timer ticks on.
+    Fluid mode, so both fatigue tests ask about a rest."""
+    opened: list[str] = []
+
+    class Away:
+        def __init__(self, parent=None) -> None:
+            opened.append("away dialog")
+
+        def exec(self) -> QDialog.DialogCode:
+            return QDialog.DialogCode.Rejected  # End Session
+
+    class RestPrompt:
+        def __init__(self, rest_duration_s, parent=None) -> None:
+            opened.append("rest prompt")
+
+        def exec(self) -> QDialog.DialogCode:
+            return QDialog.DialogCode.Accepted  # Take Rest
+
+    monkeypatch.setattr(alert_tester, "AwayDialog", Away)
+    monkeypatch.setattr(alert_tester, "FatigueRestDialog", RestPrompt)
+    ConfigManager().set("session_mode", SESSION_MODE_FLUID)
+    window = main_window.MainWindow()
+    qtbot.addWidget(window)
+    sm = window._session_mgr
+    entries = window._settings_tab.findChild(AlertTester).findChildren(QPushButton)
+
+    def fire_every_test_alert() -> None:
+        for button in entries:
+            qtbot.mouseClick(button, Qt.MouseButton.LeftButton)
+
+    fire_every_test_alert()
+    assert sm.state == SessionState.IDLE
+    assert queries.get_session_count() == 0
+
+    sm.start_session()
+    try:
+        qtbot.waitUntil(lambda: sm.state == SessionState.FOCUS, timeout=_WAIT_MS)
+        states: list[str] = []
+        logged: list[str] = []
+        sm.state_changed.connect(states.append)
+        sm.event_logged.connect(logged.append)
+        fire_every_test_alert()
+
+        assert (states, logged) == ([], [])
+        with qtbot.waitSignal(sm.focus_tick, timeout=2_500):
+            pass
+        assert sm.state == SessionState.FOCUS
+    finally:
+        # A pipeline thread still running at exit aborts the test run.
+        sm.end_session()
+    assert queries.get_event_count() == 0
+    assert opened == ["rest prompt", "rest prompt", "away dialog"] * 2
+    # Through the real alert manager: with the default styles, the two
+    # fatigue tests play the fatigue sound, each time round.
+    plays = [c.args[0] for c in window._alert_mgr.sound_player.play.call_args_list]
+    assert plays == ["fatigue", "fatigue"] * 2
 
 
 # ── Window tracker ──────────────────────────────────────────────

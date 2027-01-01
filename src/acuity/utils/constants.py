@@ -440,6 +440,22 @@ ALERT_DEFAULT_DISTRACTION = ALERT_LOG_ONLY  # "Log Only"
 ALERT_DEFAULT_FATIGUE_WARNING = ALERT_NOTIFICATION_ONLY  # "Notification Only" — gentle nudge
 ALERT_DEFAULT_FATIGUE = ALERT_NOTIFICATION_AND_SOUND  # "Notification + Sound" — full alert
 
+# Test alert kinds: one per alert the user can fire from Settings →
+# Alert Config to see and hear it (AlertManager.fire_test).
+TEST_ALERT_FATIGUE_WARNING = "fatigue_warning"
+TEST_ALERT_FATIGUE = "fatigue"
+TEST_ALERT_MICROSLEEP = "microsleep"  # microsleep and sleep alert alike
+TEST_ALERT_DISTRACTION = "window_distraction"
+TEST_ALERT_AWAY = "away"
+
+TEST_ALERT_KINDS = (
+    TEST_ALERT_FATIGUE_WARNING,
+    TEST_ALERT_FATIGUE,
+    TEST_ALERT_MICROSLEEP,
+    TEST_ALERT_DISTRACTION,
+    TEST_ALERT_AWAY,
+)
+
 # ── Database ────────────────────────────────────────────────────
 DB_FILENAME = "acuity.db"
 

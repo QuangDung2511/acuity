@@ -4,7 +4,8 @@
 #   1. Unit tests (SoundPlayer)   — resolution logic, volume, repr,
 #      following the default output device
 #   2. Unit tests (AlertManager)  — dispatch routing for every
-#      alert mode × event type, mock tray + sound
+#      alert mode × event type, mock tray + sound; and test alerts,
+#      the real toast and sound for each kind, in its style
 #   3. Integration                — real video + the fatigue engine
 #      fire events that AlertManager dispatches (no live camera).  Needs
 #      the private video fixture, so it self-skips in CI.
@@ -14,6 +15,7 @@
 # ─────────────────────────────────────────────────────────────────
 from __future__ import annotations
 
+import logging
 import time
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -34,6 +36,12 @@ from acuity.utils.constants import (
     EVENT_DISTRACTION_WINDOW,
     EVENT_FATIGUE,
     EVENT_FATIGUE_WARNING,
+    TEST_ALERT_AWAY,
+    TEST_ALERT_DISTRACTION,
+    TEST_ALERT_FATIGUE,
+    TEST_ALERT_FATIGUE_WARNING,
+    TEST_ALERT_KINDS,
+    TEST_ALERT_MICROSLEEP,
 )
 
 # ── Helpers ─────────────────────────────────────────────────────
@@ -68,8 +76,10 @@ def mock_config():
             # changes, but they resolve a custom audio path the same way.
             "audio_rest_start": "",
             "audio_rest_end": "",
+            "window_distraction_threshold": 30,
         }
         cfg.get_str.side_effect = lambda k: str(_defaults[k])
+        cfg.get_float.side_effect = lambda k: float(_defaults[k])
         cfg.get_path.side_effect = lambda k: Path(_defaults[k]) if _defaults[k] else None
         cfg._defaults = _defaults
         MockCfg.return_value = cfg
@@ -483,6 +493,90 @@ class TestAlertManagerAllEventTypes:
         mgr._sound_player.play.assert_called_once()
         call_args = mgr._sound_player.play.call_args
         assert call_args[0][0] == expected_category
+
+
+class TestFiringATestAlert:
+    """fire_test: what the Settings tab's Test alerts control fires."""
+
+    @pytest.mark.parametrize(
+        ("kind", "title", "body", "sound"),
+        [
+            (
+                TEST_ALERT_FATIGUE_WARNING,
+                "Fatigue Warning",
+                "Signs of fatigue detected. Consider adjusting.",
+                "fatigue_warning",
+            ),
+            (TEST_ALERT_FATIGUE, "Fatigue Alert", "alert_threshold (10.0s).", "fatigue"),
+            (TEST_ALERT_MICROSLEEP, "Fatigue Alert", "microsleep (1.5s).", "fatigue"),
+            (
+                TEST_ALERT_DISTRACTION,
+                "Distraction — Window",
+                "Away from your focus apps for 45s (example.exe).",
+                "distraction",
+            ),
+        ],
+    )
+    def test_a_test_alert_looks_and_sounds_like_the_real_one(
+        self, alert_mgr, mock_config, mock_tray, kind, title, body, sound
+    ):
+        """A test alert is for seeing and hearing what the real one does,
+        so it sends that alert's toast, as the engine would word it when
+        it fires (the alert tier after its 10 s sustain, a microsleep at
+        1.5 s, a window distraction at the user's threshold, 45 s here),
+        and plays that alert's sound."""
+        for category in ("distraction", "fatigue", "fatigue_warning"):
+            mock_config._defaults[f"alert_{category}"] = ALERT_NOTIFICATION_AND_SOUND
+        mock_config._defaults["window_distraction_threshold"] = 45
+
+        assert alert_mgr.fire_test(kind) == ALERT_NOTIFICATION_AND_SOUND
+
+        mock_tray.showMessage.assert_called_once()
+        assert mock_tray.showMessage.call_args[0][:2] == (title, body)
+        alert_mgr._sound_player.play.assert_called_once_with(sound, None)
+
+    def test_a_test_alert_follows_the_style_its_real_alert_uses(
+        self, alert_mgr, mock_config, mock_tray
+    ):
+        """What the user tests is their current setting: a microsleep
+        alerts in the Fatigue Alert style, so with that row on Sound
+        Only the test plays the fatigue sound and sends no toast."""
+        mock_config._defaults["alert_fatigue"] = ALERT_SOUND_ONLY
+
+        assert alert_mgr.fire_test(TEST_ALERT_MICROSLEEP) == ALERT_SOUND_ONLY
+
+        alert_mgr._sound_player.play.assert_called_once_with("fatigue", None)
+        mock_tray.showMessage.assert_not_called()
+
+    def test_a_log_only_test_alert_shows_and_plays_nothing(self, alert_mgr, mock_tray):
+        """Log Only (the distraction default) means no toast and no
+        sound, for a test too; the style comes back so the control can
+        tell the user why nothing happened."""
+        assert alert_mgr.fire_test(TEST_ALERT_DISTRACTION) == ALERT_LOG_ONLY
+
+        mock_tray.showMessage.assert_not_called()
+        alert_mgr._sound_player.play.assert_not_called()
+
+    def test_a_test_away_sends_nothing_itself(self, alert_mgr, mock_config, mock_tray):
+        """Away has no alert style: its alert is the away dialog, which
+        the control opens.  The test sends no toast or sound, whatever
+        the other rows say."""
+        for category in ("distraction", "fatigue", "fatigue_warning"):
+            mock_config._defaults[f"alert_{category}"] = ALERT_NOTIFICATION_AND_SOUND
+
+        assert alert_mgr.fire_test(TEST_ALERT_AWAY) is None
+
+        mock_tray.showMessage.assert_not_called()
+        alert_mgr._sound_player.play.assert_not_called()
+
+    @pytest.mark.parametrize("kind", TEST_ALERT_KINDS)
+    def test_the_log_marks_a_test_alert_as_a_test(self, alert_mgr, caplog, kind):
+        """A log read after a by-hand check must not pass a test alert
+        off as a real one."""
+        with caplog.at_level(logging.INFO, logger="acuity.core.alert_manager"):
+            alert_mgr.fire_test(kind)
+
+        assert any(r.getMessage().startswith(f"Test alert: {kind}") for r in caplog.records)
 
 
 # ═══════════════════════════════════════════════════════════════

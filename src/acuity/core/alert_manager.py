@@ -22,19 +22,30 @@
 # Head-pose distraction is gone (ADR 0005): a Distraction_Pose event,
 # which only past sessions hold, has no alert category.
 #
+# Test alerts: ``fire_test(kind)`` sends a sample event of that kind
+# down the same toast and sound path, in the user's current style, for
+# the Settings tab's Test alerts row.  It bypasses SessionManager, so
+# nothing is stored, and logs the alert as a test.  The away dialog and
+# the rest prompt are the row's to open (ui); this module only reports
+# the style it used.
+#
 # Custom audio config keys (each falls back to the bundled default
 # sound in assets/sounds/ when unset — see SoundPlayer):
 #   audio_distraction, audio_fatigue_warning, audio_fatigue
 #
 # Usage (inside MainWindow):
 #
-#   alert_mgr = AlertManager(tray_icon=tray)
+#   alert_mgr = AlertManager(parent=self)  # before the tabs
+#   alert_mgr.tray_icon = tray             # once the tray exists
 #   pipeline.event_detected.connect(alert_mgr.handle_event)
 #   # — or directly —
 #   alert_mgr.handle_event(event_data)
+#   # — a test alert, from Settings —
+#   style = alert_mgr.fire_test(TEST_ALERT_MICROSLEEP)
 # ─────────────────────────────────────────────────────────────────
 from __future__ import annotations
 
+import time
 from pathlib import Path
 
 from PySide6.QtCore import QObject
@@ -52,6 +63,14 @@ from acuity.utils.constants import (
     EVENT_DISTRACTION_WINDOW,
     EVENT_FATIGUE,
     EVENT_FATIGUE_WARNING,
+    FATIGUE_ALERT_SUSTAIN_S,
+    FATIGUE_WARNING_SUSTAIN_S,
+    MICROSLEEP_THRESHOLD_S,
+    TEST_ALERT_AWAY,
+    TEST_ALERT_DISTRACTION,
+    TEST_ALERT_FATIGUE,
+    TEST_ALERT_FATIGUE_WARNING,
+    TEST_ALERT_MICROSLEEP,
 )
 from acuity.utils.logger import get_logger
 
@@ -80,6 +99,20 @@ _NOTIFY_BODIES: dict[str, str] = {
     EVENT_DISTRACTION_WINDOW: "Away from your focus apps for {duration:.0f}s ({reason}).",
     EVENT_FATIGUE: "{reason} ({duration:.1f}s).",  # score is debug-only — see plan Decision #5
     EVENT_FATIGUE_WARNING: "Signs of fatigue detected. Consider adjusting.",
+}
+
+# The sample event each test alert sends, by kind: (event type, reason,
+# duration), as the engine reports it when the real alert fires.  The
+# window distraction's is built from the user's threshold instead
+# (_test_event).
+_TEST_EVENTS: dict[str, tuple[str, str, float]] = {
+    TEST_ALERT_FATIGUE_WARNING: (
+        EVENT_FATIGUE_WARNING,
+        "warning_threshold",
+        FATIGUE_WARNING_SUSTAIN_S,
+    ),
+    TEST_ALERT_FATIGUE: (EVENT_FATIGUE, "alert_threshold", FATIGUE_ALERT_SUSTAIN_S),
+    TEST_ALERT_MICROSLEEP: (EVENT_FATIGUE, "microsleep", MICROSLEEP_THRESHOLD_S),
 }
 
 
@@ -123,6 +156,7 @@ class AlertManager(QObject):
     def tray_icon(self, icon: QSystemTrayIcon | None) -> None:
         """Set or replace the tray icon (e.g. after delayed init)."""
         self._tray_icon = icon
+        log.info("AlertManager tray set (tray=%s).", icon is not None)
 
     @property
     def sound_player(self) -> SoundPlayer:
@@ -164,11 +198,30 @@ class AlertManager(QObject):
             # Already logged by SessionManager — nothing else to do.
             return
 
-        if mode in (ALERT_NOTIFICATION_ONLY, ALERT_NOTIFICATION_AND_SOUND):
-            self._send_notification(event)
+        self._deliver(event, category, mode)
 
-        if mode in (ALERT_SOUND_ONLY, ALERT_NOTIFICATION_AND_SOUND):
-            self._play_sound(category)
+    def fire_test(self, kind: str) -> str | None:
+        """Fire a test alert of *kind*, one of ``TEST_ALERT_KINDS``.
+
+        Sends the toast and plays the sound the real alert would, in the
+        user's current style for its category, from a sample event worded
+        as the engine words it when it fires.  Nothing reaches the
+        session manager, so nothing is stored.
+
+        Returns the style used, so the caller can say why a Log Only
+        test showed nothing, or ``None`` for away: it has no style, and
+        its alert is the away dialog, which the caller opens.
+        """
+        if kind == TEST_ALERT_AWAY:
+            log.info("Test alert: %s (no alert style; its dialog is the alert).", kind)
+            return None
+
+        event_type, reason, duration = self._test_event(kind)
+        category = _EVENT_CATEGORY[event_type]
+        mode = self._get_alert_mode(category)
+        log.info("Test alert: %s, style %s.", kind, mode)
+        self._deliver(EventData(event_type, reason, duration, time.time()), category, mode)
+        return mode
 
     def announce_rest_start(self, block_number: int, rest_seconds: int) -> None:
         """Announce an automatic focus→rest transition (structured mode).
@@ -236,6 +289,27 @@ class AlertManager(QObject):
         log.info("Rest-end announced.")
 
     # ── Private helpers ─────────────────────────────────────────
+
+    def _deliver(self, event: EventData, category: str, mode: str) -> None:
+        """Toast and sound *event* as *mode* says (Log Only: neither)."""
+        if mode in (ALERT_NOTIFICATION_ONLY, ALERT_NOTIFICATION_AND_SOUND):
+            self._send_notification(event)
+
+        if mode in (ALERT_SOUND_ONLY, ALERT_NOTIFICATION_AND_SOUND):
+            self._play_sound(category)
+
+    def _test_event(self, kind: str) -> tuple[str, str, float]:
+        """The (event type, reason, duration) a test alert of *kind* sends.
+
+        Each is what the engine reports at the moment the real alert
+        fires: the sustain time for the two fatigue tiers, the shortest
+        microsleep, and for a window distraction the user's threshold,
+        naming a made-up app.
+        """
+        if kind == TEST_ALERT_DISTRACTION:
+            threshold_s = self._cfg.get_float("window_distraction_threshold")
+            return EVENT_DISTRACTION_WINDOW, "example.exe", threshold_s
+        return _TEST_EVENTS[kind]
 
     def _get_alert_mode(self, category: str) -> str:
         """Look up the user's alert preference for *category*.
