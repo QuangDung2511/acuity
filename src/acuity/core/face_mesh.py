@@ -11,6 +11,9 @@
 #     ignores head roll.  Logged and drawn in debug mode only; no
 #     detector reads them since head-pose distraction was removed
 #     (ADR 0005)
+#   • The eyeLookDownLeft / eyeLookDownRight blendshapes, logged in
+#     debug mode as tuning data for a looking-down guard; no detector
+#     reads them yet
 #   • Face detection status
 #
 # Thread: CV worker (one analyzer per pipeline).
@@ -111,6 +114,14 @@ class FaceResult:
     head_yaw : float
         Head yaw (degrees) from the same matrix.  Positive = turned
         toward the image right, 0° facing the camera.
+    eye_look_down_left : float or None
+        MediaPipe's ``eyeLookDownLeft`` blendshape for this frame, in
+        [0.0, 1.0], under the model's own left/right naming.  ``None``
+        when the model did not report it.  Logged in debug mode only, as
+        the data a looking-down guard would be tuned on: looking down
+        lowers the lids, which EAR cannot tell from closing.
+    eye_look_down_right : float or None
+        MediaPipe's ``eyeLookDownRight`` blendshape, likewise.
     """
 
     ear_left: float
@@ -125,6 +136,8 @@ class FaceResult:
     blink_score: float | None = None  # mean eyeBlink blendshape
     head_pitch: float = 0.0  # matrix pitch, debug only
     head_yaw: float = 0.0  # matrix yaw, debug only
+    eye_look_down_left: float | None = None  # eyeLookDownLeft, debug only
+    eye_look_down_right: float | None = None  # eyeLookDownRight, debug only
 
 
 # Sentinel returned when no face is detected in the frame.
@@ -257,6 +270,23 @@ def _extract_blink_score(results) -> float | None:
     return (scores["eyeBlinkLeft"] + scores["eyeBlinkRight"]) / 2.0
 
 
+def _extract_look_down(results) -> tuple[float | None, float | None]:
+    """The eyeLookDownLeft / eyeLookDownRight blendshapes, each or None.
+
+    Kept per eye and unaveraged: they are logged as raw tuning data, and
+    whether one eye, both or their mean separates looking down from
+    closing is for that tuning to find.  A category the model did not
+    report is ``None``, never 0.0, which would read as eyes that do not
+    look down.
+    """
+    shapes = getattr(results, "face_blendshapes", None)
+    if not shapes:
+        return None, None
+
+    scores = {category.category_name: category.score for category in shapes[0]}
+    return scores.get("eyeLookDownLeft"), scores.get("eyeLookDownRight")
+
+
 def _compute_mar(landmarks: np.ndarray) -> float:
     """Compute the Mouth Aspect Ratio (MAR) for yawn detection.
 
@@ -349,7 +379,8 @@ class FaceMeshAnalyzer:
             min_face_presence_confidence=min_detection_confidence,
             min_tracking_confidence=min_tracking_confidence,
             # Blendshapes carry eyeBlinkLeft/Right, which is what the
-            # microsleep gate qualifies episodes on (MICROSLEEP_BLINK_CONFIRM).
+            # microsleep gate qualifies episodes on (MICROSLEEP_BLINK_CONFIRM),
+            # and eyeLookDownLeft/Right, logged in debug mode.
             # Measured cost over 380 frames of test_edge_cases.mp4: median
             # detect_for_video 9.08 ms -> 9.27 ms, p90 unchanged at 10.6 ms.
             # 0.19 ms against a ~33 ms frame budget.
@@ -445,10 +476,12 @@ class FaceMeshAnalyzer:
         # ── MAR ─────────────────────────────────────────────────
         mar = _compute_mar(landmarks_px)
 
-        # ── Blink blendshape ────────────────────────────────────
-        # Stays None if the model reported nothing, which the fatigue
-        # engine treats as "no evidence" rather than as an open eye.
+        # ── Blendshapes ─────────────────────────────────────────
+        # Each stays None if the model reported nothing.  The fatigue
+        # engine treats a None blink score as "no evidence" rather than
+        # as an open eye; the looking-down values are only logged.
         blink_score = _extract_blink_score(results)
+        look_down_left, look_down_right = _extract_look_down(results)
 
         # ── Head Pose (solvePnP) ────────────────────────────────
         pitch, yaw, roll = self._estimate_head_pose(landmarks_px)
@@ -497,6 +530,8 @@ class FaceMeshAnalyzer:
             blink_score=blink_score,
             head_pitch=self._ema_head_pitch,
             head_yaw=self._ema_head_yaw,
+            eye_look_down_left=look_down_left,
+            eye_look_down_right=look_down_right,
         )
 
     def close(self) -> None:

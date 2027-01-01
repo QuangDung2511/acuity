@@ -577,6 +577,8 @@ class CVPipelineThread(QThread):
             blink_score=face.blink_score,
             head_pitch_m=face.head_pitch,
             head_yaw_m=face.head_yaw,
+            eye_look_down_left=face.eye_look_down_left,
+            eye_look_down_right=face.eye_look_down_right,
             # ── Calibration baselines ─────────────────────────────
             baseline_pitch=cal.baseline_pitch,
             baseline_yaw=cal.baseline_yaw,

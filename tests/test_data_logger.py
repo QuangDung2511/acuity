@@ -11,6 +11,8 @@ import csv
 import importlib.util
 from pathlib import Path
 
+import pytest
+
 from acuity.core.data_logger import DataLogger
 from acuity.core.debug_snapshot import DebugSnapshot
 
@@ -57,3 +59,20 @@ def test_csv_is_written_under_the_data_folder(data_dir):
     with logger.path.open(newline="", encoding="utf-8") as f:
         rows = list(csv.reader(f))
     assert len(rows) == 2  # header + one frame
+
+
+def test_each_row_carries_both_looking_down_values(data_dir):
+    """The looking-down guard is tuned on these per-frame values, read
+    from the CSV by column name.  A frame without blendshapes gets an
+    empty cell: 0.0 would read as eyes not looking down, a reading that
+    was never taken."""
+    with DataLogger() as logger:
+        logger.log(DebugSnapshot(eye_look_down_left=0.71, eye_look_down_right=0.64))
+        logger.log(DebugSnapshot())
+
+    with logger.path.open(newline="", encoding="utf-8") as f:
+        measured, no_blendshapes = list(csv.DictReader(f))
+    assert float(measured["eye_look_down_left"]) == pytest.approx(0.71)
+    assert float(measured["eye_look_down_right"]) == pytest.approx(0.64)
+    assert no_blendshapes["eye_look_down_left"] == ""
+    assert no_blendshapes["eye_look_down_right"] == ""

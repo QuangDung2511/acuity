@@ -67,6 +67,13 @@ class DebugSnapshot:
     head_yaw_m : float
         Head yaw from the transformation matrix (degrees, positive =
         turned toward the image right).
+    eye_look_down_left : float or None
+        This frame's ``eyeLookDownLeft`` blendshape
+        (``FaceResult.eye_look_down_left``), ``None`` when the model
+        reported none.  Logged only, as tuning data for a looking-down
+        guard.
+    eye_look_down_right : float or None
+        This frame's ``eyeLookDownRight`` blendshape, likewise.
 
     baseline_pitch : float
         Calibrated neutral solvePnP head pitch (degrees).
@@ -179,6 +186,8 @@ class DebugSnapshot:
     blink_score: float | None = None  # eyeBlink blendshape; None = no evidence
     head_pitch_m: float = 0.0  # transformation-matrix pitch
     head_yaw_m: float = 0.0  # transformation-matrix yaw
+    eye_look_down_left: float | None = None  # eyeLookDownLeft; None = no evidence
+    eye_look_down_right: float | None = None  # eyeLookDownRight; None = no evidence
 
     # ── Calibration baselines ─────────────────────────────────────
     baseline_pitch: float = 0.0  # solvePnP (fatigue)
