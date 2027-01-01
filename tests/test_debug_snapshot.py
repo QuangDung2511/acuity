@@ -34,6 +34,8 @@ def _make_face(
     landmarks_px=None,
     head_pitch: float = -3.0,
     head_yaw: float = 1.5,
+    eye_look_down_left: float | None = None,
+    eye_look_down_right: float | None = None,
 ):
     """Minimal FaceResult stand-in (namespace object).
 
@@ -52,6 +54,8 @@ def _make_face(
     m.blink_score = None
     m.head_pitch = head_pitch
     m.head_yaw = head_yaw
+    m.eye_look_down_left = eye_look_down_left
+    m.eye_look_down_right = eye_look_down_right
     return m
 
 
@@ -259,6 +263,18 @@ class TestSnapshotFaceMeshFields:
         assert s.pitch == pytest.approx(10.0)
         assert s.yaw == pytest.approx(-5.0)
         assert s.roll == pytest.approx(2.5)
+
+    def test_looking_down_values_copied_per_eye(self):
+        """The data logger writes them from the snapshot, so a value dropped
+        here would leave the looking-down columns empty."""
+        face = _make_face(eye_look_down_left=0.71, eye_look_down_right=0.64)
+        pipeline = _make_pipeline_with_engines(
+            _make_cal(),
+            _make_fatigue_engine(),
+        )
+        s = pipeline._build_debug_snapshot(face, _make_pose(), PresenceState.PRESENT)
+        assert s.eye_look_down_left == pytest.approx(0.71)
+        assert s.eye_look_down_right == pytest.approx(0.64)
 
     def test_no_face_detected_fields(self):
         face = _make_face(face_detected=False, ear_avg=0.0, pitch=0.0, yaw=0.0)
