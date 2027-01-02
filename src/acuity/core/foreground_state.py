@@ -17,13 +17,15 @@ class ForegroundState(Enum):
     FOCUS
         A window the focus rules name as focus work.
     UNFOCUSED
-        A window the rules do not cover: its time counts toward a
+        A window a distraction rule names, or one no rule names (an
+        unclassified window): its time counts toward a
         window-distraction episode.
     NEUTRAL
         Neither focus nor distraction: Acuity's own window, the lock
         screen or no window, the desktop, a task switcher.
     UNKNOWN
-        No verdict: the tracker is unavailable or there are no rules.
+        No verdict: the tracker is unavailable or off, or there are no
+        focus rules.
     """
 
     FOCUS = "focus"

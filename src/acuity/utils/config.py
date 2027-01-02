@@ -80,11 +80,12 @@ class ConfigManager:
         # Sleepiness rating: ask at rest and session end how sleepy the user
         # was in the block just ended (the fatigue model's reference).
         "ask_sleepiness_rating": ("alerts/ask_sleepiness_rating", False),
-        # Window tracking.  Rules are a JSON list of {"kind", "pattern"}
-        # (read with get_json).  Window titles stay out of the log
-        # unless the user turns title logging on.
+        # Window tracking.  Each rule list is a JSON list of
+        # {"kind", "pattern"} (read with get_json).  Window titles stay
+        # out of the log unless the user turns title logging on.
         "focus_windows_enabled": ("focus/enabled", False),
         "focus_rules": ("focus/rules", "[]"),
+        "distraction_rules": ("focus/distraction_rules", "[]"),
         "log_window_titles": ("focus/log_window_titles", False),
         # Timer
         "session_mode": ("timer/session_mode", SESSION_MODE_DEFAULT),
