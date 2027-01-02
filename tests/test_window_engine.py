@@ -12,7 +12,7 @@ import random
 
 import pytest
 
-from acuity.core.focus_rules import FocusRule, classify
+from acuity.core.focus_rules import Rule, classify
 from acuity.core.foreground_state import ForegroundState
 from acuity.core.window_engine import WindowDistractionEngine
 from acuity.system.foreground import ForegroundInfo
@@ -197,12 +197,12 @@ def test_reason_is_the_app_in_front_when_it_fires():
 
 def test_window_title_never_reaches_the_event_reason():
     """Titles are private (a chat partner, a page): only the app basename is stored."""
-    rules = [FocusRule("app", "code.exe")]
+    rules = [Rule("app", "code.exe")]
     secret = ForegroundInfo(app="chrome.exe", title="Messages with Jamie Doe - private")
     engine = WindowDistractionEngine()
     events = []
     for now in _every_second(40):
-        state = classify(secret, rules)
+        state = classify(secret, rules).state
         event = engine.update(state, float(now), app=secret.app)
         if event is not None:
             events.append(event)

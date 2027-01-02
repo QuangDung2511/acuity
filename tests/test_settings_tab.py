@@ -13,10 +13,18 @@ from unittest.mock import MagicMock
 
 import pytest
 from PySide6.QtCore import QSettings
-from PySide6.QtWidgets import QAbstractButton, QCheckBox, QLabel, QPushButton
+from PySide6.QtWidgets import (
+    QAbstractButton,
+    QCheckBox,
+    QComboBox,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QPushButton,
+)
 
 from acuity.core.camera import CameraManager
-from acuity.core.focus_rules import FocusRule, rules_from_data
+from acuity.core.focus_rules import Rule, rules_from_data
 from acuity.system import camera, foreground, power
 from acuity.system.foreground import ForegroundInfo, ForegroundProvider
 from acuity.ui.tabs import settings_tab
@@ -115,35 +123,121 @@ class _Front(ForegroundProvider):
 
 
 @pytest.mark.parametrize(
-    ("kind", "expected"),
+    ("window", "kind", "chosen_list", "saved_to", "expected"),
     [
-        ("app", FocusRule("app", "code.exe")),
-        # The title is saved as a literal, though title rules are regexes.
-        ("title", FocusRule("title", r"Overleaf \(draft\)")),
+        (
+            ForegroundInfo(app="code.exe", title="main.py - Visual Studio Code"),
+            "app",
+            "Focus",
+            "focus_rules",
+            Rule("app", "code.exe"),
+        ),
+        # A browser is captured by its site's name, saved to match literally.
+        (
+            ForegroundInfo(
+                app="chrome.exe", title="(3) lofi beats - YouTube (Live) - Google Chrome"
+            ),
+            "site",
+            "Distraction",
+            "distraction_rules",
+            Rule("site", r"YouTube \(Live\)"),
+        ),
     ],
 )
 def test_capturing_the_current_window_saves_the_rule_the_tracker_reads(
-    qtbot, monkeypatch, no_device_scan, kind, expected
+    qtbot, monkeypatch, no_device_scan, window, kind, chosen_list, saved_to, expected
 ):
-    """The user clicks the capture button, switches to their work
-    window, and saves it as an app or a title rule: that rule is then
-    the one window tracking uses."""
-    monkeypatch.setattr(
-        foreground,
-        "create_foreground",
-        lambda: _Front(ForegroundInfo(app="code.exe", title="Overleaf (draft)")),
-    )
+    """The user chooses a list, clicks the capture button, switches to
+    the window, and saves its app or, for a browser, its website: that
+    rule is then the one window tracking uses, on the list chosen."""
+    monkeypatch.setattr(foreground, "create_foreground", lambda: _Front(window))
     monkeypatch.setattr(settings_tab, "_CAPTURE_DELAY_S", 0.01)
     monkeypatch.setattr(SettingsTab, "_ask_rule_kind", lambda self, info: kind)
 
     tab = SettingsTab(MagicMock())
     qtbot.addWidget(tab)
-    tab.findChild(QPushButton, "settingsFocusCaptureBtn").click()
+    tab.findChild(QComboBox, "settingsRuleListCombo").setCurrentText(chosen_list)
+    tab.findChild(QPushButton, "settingsRuleCaptureBtn").click()
 
-    qtbot.waitUntil(
-        lambda: rules_from_data(ConfigManager().get_json("focus_rules")) == [expected],
-        timeout=2000,
+    qtbot.waitUntil(lambda: _saved(saved_to) == [expected], timeout=2000)
+
+
+def _saved(name: str) -> list[Rule]:
+    return rules_from_data(ConfigManager().get_json(name))
+
+
+def _add_rule(qtbot, tab: SettingsTab, chosen_list: str, kind: str, text: str) -> None:
+    """Fill in the rule editor the way the user does, then click Add."""
+    tab.findChild(QComboBox, "settingsRuleListCombo").setCurrentText(chosen_list)
+    tab.findChild(QComboBox, "settingsRuleKindCombo").setCurrentText(kind)
+    qtbot.keyClicks(tab.findChild(QLineEdit, "settingsRulePatternEdit"), text)
+    tab.findChild(QPushButton, "settingsRuleAddBtn").click()
+
+
+def test_a_rule_added_as_a_distraction_goes_on_the_distraction_list(qtbot, no_device_scan):
+    """Until the picker replaces it, this editor is where the user says
+    "Steam is a distraction": the rule must land on the distraction list,
+    not turn Steam into focus work."""
+    tab = SettingsTab(MagicMock())
+    qtbot.addWidget(tab)
+
+    _add_rule(qtbot, tab, "Distraction", "App", "steam.exe")
+
+    assert _saved("distraction_rules") == [Rule("app", "steam.exe")]
+    assert _saved("focus_rules") == []
+
+
+def test_typed_website_text_is_saved_to_match_literally(qtbot, no_device_scan):
+    """The user types what the tab shows; the dot in "cppreference.com"
+    must match only a dot, not any character."""
+    tab = SettingsTab(MagicMock())
+    qtbot.addWidget(tab)
+
+    _add_rule(qtbot, tab, "Focus", "Website", "cppreference.com")
+
+    assert _saved("focus_rules") == [Rule("site", r"cppreference\.com")]
+
+
+def _shown_rules(tab: SettingsTab) -> list[str]:
+    shown = tab.findChild(QListWidget, "settingsRuleList")
+    return [shown.item(row).text() for row in range(shown.count())]
+
+
+def test_both_lists_are_shown_with_site_rules_as_websites(qtbot, no_device_scan):
+    """Every rule is in one place, marked with its list.  A v0.1 title
+    rule shows as a website, since browser windows are all it matches now."""
+    cfg = ConfigManager()
+    cfg.set_json(
+        "focus_rules",
+        [{"kind": "app", "pattern": "code.exe"}, {"kind": "title", "pattern": "overleaf"}],
     )
+    cfg.set_json("distraction_rules", [{"kind": "app", "pattern": "steam.exe"}])
+
+    tab = SettingsTab(MagicMock())
+    qtbot.addWidget(tab)
+
+    assert _shown_rules(tab) == [
+        "Focus · App: code.exe",
+        "Focus · Website: overleaf",
+        "Distraction · App: steam.exe",
+    ]
+
+
+def test_removing_a_distraction_rule_leaves_the_focus_rules_alone(qtbot, no_device_scan):
+    """Removing the rule the user selected must not take another list's
+    rule with it."""
+    cfg = ConfigManager()
+    cfg.set_json("focus_rules", [{"kind": "app", "pattern": "code.exe"}])
+    cfg.set_json("distraction_rules", [{"kind": "app", "pattern": "steam.exe"}])
+    tab = SettingsTab(MagicMock())
+    qtbot.addWidget(tab)
+
+    tab.findChild(QListWidget, "settingsRuleList").setCurrentRow(1)
+    tab.findChild(QPushButton, "settingsRuleRemoveBtn").click()
+
+    assert _saved("distraction_rules") == []
+    assert _saved("focus_rules") == [Rule("app", "code.exe")]
+    assert _shown_rules(tab) == ["Focus · App: code.exe"]
 
 
 def test_the_sleepiness_rating_is_off_until_the_user_turns_it_on(qtbot, no_device_scan):
@@ -184,15 +278,30 @@ def test_head_pose_settings_are_gone_and_old_values_are_ignored(qtbot, no_device
     assert [r for r in caplog.records if not r.name.startswith("acuity.system")] == []
 
 
-def test_unreadable_saved_rules_are_reported_where_the_user_edits_them(qtbot, no_device_scan):
+def test_a_broken_list_stays_reported_while_the_other_list_is_edited(qtbot, no_device_scan):
+    """Adding a focus rule rewrites only the focus list: the distraction
+    list is still unreadable, so Settings must keep saying so."""
+    ConfigManager().set_json("distraction_rules", [{"kind": "site", "pattern": "("}])
+    tab = SettingsTab(MagicMock())
+    qtbot.addWidget(tab)
+
+    _add_rule(qtbot, tab, "Focus", "App", "code.exe")
+
+    error = tab.findChild(QLabel, "settingsRuleError")
+    assert not error.isHidden()
+    assert "distraction rules could not be read" in error.text()
+
+
+@pytest.mark.parametrize("name", ["focus_rules", "distraction_rules"])
+def test_unreadable_saved_rules_are_reported_where_the_user_edits_them(qtbot, no_device_scan, name):
     """Window tracking goes quiet when the saved rules cannot be read;
     Settings says so instead of showing an empty list as if none had
     ever been made."""
-    ConfigManager().set_json("focus_rules", [{"kind": "title", "pattern": "("}])
+    ConfigManager().set_json(name, [{"kind": "site", "pattern": "("}])
 
     tab = SettingsTab(MagicMock())
     qtbot.addWidget(tab)
 
-    error = tab.findChild(QLabel, "settingsFocusRuleError")
+    error = tab.findChild(QLabel, "settingsRuleError")
     assert not error.isHidden()
     assert "could not be read" in error.text()

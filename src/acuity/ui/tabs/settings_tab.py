@@ -4,8 +4,9 @@
 # alert behaviour and audio, the Test alerts row (AlertTester), what to
 # ask at each rest (event review, sleepiness rating), the away
 # threshold, theme and the debug overlay, and the "Focus windows"
-# group: window tracking on/off, the focus rules (typed, or captured
-# from the window in front), its threshold and title logging.  Also
+# group: window tracking on/off, the focus and distraction rules (typed,
+# or captured from the window in front), its threshold and title
+# logging.  Also
 # shows whether the camera, power and foreground-window adapters work
 # on this OS, and why not.
 #
@@ -16,8 +17,9 @@
 #     theme_changed(str)              — "dark" | "light"
 #
 # All values read/written via ConfigManager (QSettings-backed).  The
-# focus watcher reads the focus-window settings each time focus starts,
-# so there is no live signal for them.
+# focus watcher reads the tracking switch and both rule lists on each
+# check, so a rule saved here applies mid-block with no live signal;
+# the threshold and title logging apply from the next focus block.
 #
 # Thread: GUI.
 #
@@ -29,7 +31,6 @@
 
 from __future__ import annotations
 
-import re
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -58,7 +59,14 @@ from PySide6.QtWidgets import (
 )
 
 from acuity.core.camera import CameraManager
-from acuity.core.focus_rules import FocusRule, rules_from_data, rules_to_data
+from acuity.core.focus_rules import (
+    Rule,
+    is_browser,
+    rules_from_data,
+    rules_to_data,
+    site_name,
+    site_rule,
+)
 from acuity.core.focus_watcher import OWN_APP
 from acuity.system import camera as camera_adapter
 from acuity.system import foreground as foreground_adapter
@@ -95,7 +103,9 @@ log = get_logger(__name__)
 # "Add current window in N s": time to switch to the work window.
 _CAPTURE_DELAY_S = 3
 
-_RULE_KIND_LABELS = {"app": "App", "title": "Title"}
+_RULE_KIND_LABELS = {"app": "App", "site": "Website"}
+# The two rule lists, by their config key, and what each is called.
+_RULE_LIST_LABELS = {"focus_rules": "Focus", "distraction_rules": "Distraction"}
 
 # Alert option tuples: (display label, config key value)
 _ALERT_OPTIONS: tuple[tuple[str, str], ...] = (
@@ -517,54 +527,66 @@ class SettingsTab(QWidget):
         layout.addWidget(self._focus_enabled_cb)
 
         note = QLabel(
-            "Any other window in front during focus counts as a distraction.\n"
-            "Changes apply the next time focus starts."
+            "A window no rule names counts as a distraction too.\n"
+            "Rules apply at once, even mid-block; the other settings here\n"
+            "from the next time focus starts."
         )
         note.setProperty("secondary", True)
         layout.addWidget(note)
 
-        self._focus_rule_list = QListWidget()
-        self._focus_rule_list.setObjectName("settingsFocusRuleList")
-        self._focus_rule_list.setMaximumHeight(120)
-        layout.addWidget(self._focus_rule_list)
+        self._rule_view = QListWidget()
+        self._rule_view.setObjectName("settingsRuleList")
+        self._rule_view.setMaximumHeight(120)
+        layout.addWidget(self._rule_view)
 
         # ── Add / remove a rule by hand ───────────────────────────
         entry_row = QHBoxLayout()
-        self._focus_kind_combo = _NoScrollComboBox()
+        self._rule_list_combo = _NoScrollComboBox()
+        self._rule_list_combo.setObjectName("settingsRuleListCombo")
+        self._rule_list_combo.setToolTip("The list a rule you add or capture goes on.")
+        for name, label in _RULE_LIST_LABELS.items():
+            self._rule_list_combo.addItem(label, name)
+        entry_row.addWidget(self._rule_list_combo)
+        self._rule_kind_combo = _NoScrollComboBox()
+        self._rule_kind_combo.setObjectName("settingsRuleKindCombo")
         for kind, label in _RULE_KIND_LABELS.items():
-            self._focus_kind_combo.addItem(label, kind)
-        entry_row.addWidget(self._focus_kind_combo)
-        self._focus_pattern_edit = QLineEdit()
-        self._focus_pattern_edit.setPlaceholderText("code.exe, or a regex in the window title")
-        self._focus_pattern_edit.returnPressed.connect(self._on_add_focus_rule)
-        entry_row.addWidget(self._focus_pattern_edit, stretch=1)
+            self._rule_kind_combo.addItem(label, kind)
+        entry_row.addWidget(self._rule_kind_combo)
+        self._rule_pattern_edit = QLineEdit()
+        self._rule_pattern_edit.setObjectName("settingsRulePatternEdit")
+        self._rule_pattern_edit.setPlaceholderText("code.exe, or text in a website's tab title")
+        self._rule_pattern_edit.returnPressed.connect(self._on_add_rule)
+        entry_row.addWidget(self._rule_pattern_edit, stretch=1)
         add_btn = QPushButton("Add")
-        add_btn.clicked.connect(self._on_add_focus_rule)
+        add_btn.setObjectName("settingsRuleAddBtn")
+        add_btn.clicked.connect(self._on_add_rule)
         entry_row.addWidget(add_btn)
         remove_btn = QPushButton("Remove")
-        remove_btn.clicked.connect(self._on_remove_focus_rule)
+        remove_btn.setObjectName("settingsRuleRemoveBtn")
+        remove_btn.clicked.connect(self._on_remove_rule)
         entry_row.addWidget(remove_btn)
         layout.addLayout(entry_row)
 
-        self._focus_capture_btn = QPushButton(_capture_label())
-        self._focus_capture_btn.setObjectName("settingsFocusCaptureBtn")
-        self._focus_capture_btn.setToolTip(
-            f"Click, then switch to the window you work in.  After {_CAPTURE_DELAY_S} s it\n"
-            "is captured and you choose to save its app or its title as a rule."
+        self._capture_btn = QPushButton(_capture_label())
+        self._capture_btn.setObjectName("settingsRuleCaptureBtn")
+        self._capture_btn.setToolTip(
+            f"Click, then switch to the window.  After {_CAPTURE_DELAY_S} s it is captured\n"
+            "and you choose to save its app or, for a browser, its website, on\n"
+            "the list chosen above."
         )
-        self._focus_capture_btn.setEnabled(self._foreground.available)
-        self._focus_capture_btn.clicked.connect(self._on_capture_clicked)
+        self._capture_btn.setEnabled(self._foreground.available)
+        self._capture_btn.clicked.connect(self._on_capture_clicked)
         capture_row = QHBoxLayout()
-        capture_row.addWidget(self._focus_capture_btn)
+        capture_row.addWidget(self._capture_btn)
         capture_row.addStretch(1)
         layout.addLayout(capture_row)
 
-        self._focus_rule_error = QLabel()
-        self._focus_rule_error.setObjectName("settingsFocusRuleError")
-        self._focus_rule_error.setProperty("secondary", True)
-        self._focus_rule_error.setWordWrap(True)
-        self._focus_rule_error.hide()
-        layout.addWidget(self._focus_rule_error)
+        self._rule_error = QLabel()
+        self._rule_error.setObjectName("settingsRuleError")
+        self._rule_error.setProperty("secondary", True)
+        self._rule_error.setWordWrap(True)
+        self._rule_error.hide()
+        layout.addWidget(self._rule_error)
 
         layout.addLayout(
             self._make_slider_row(
@@ -580,7 +602,7 @@ class SettingsTab(QWidget):
         self._log_titles_cb.setToolTip(
             "Off by default: titles can name people and documents.  On, the\n"
             "log records the title of each window in front, which helps when\n"
-            "writing title rules.  Alerts and Insights only ever name the app."
+            "writing website rules.  Alerts and Insights only ever name the app."
         )
         self._log_titles_cb.toggled.connect(self._on_log_titles_toggled)
         layout.addWidget(self._log_titles_cb)
@@ -879,14 +901,21 @@ class SettingsTab(QWidget):
         self._log_titles_cb.blockSignals(True)
         self._log_titles_cb.setChecked(cfg.get_bool("log_window_titles"))
         self._log_titles_cb.blockSignals(False)
-        try:
-            self._focus_rules = rules_from_data(cfg.get_json("focus_rules"))
-        except ValueError as exc:
-            self._focus_rules = []
-            self._show_focus_rule_error(
-                f"The saved focus rules could not be read ({exc}).  Add your rules again."
-            )
-        self._refresh_focus_rule_list()
+        self._rules: dict[str, list[Rule]] = {}
+        # Lists whose saved form could not be read, with what to tell the
+        # user; reported until that list is saved again.
+        self._unreadable: dict[str, str] = {}
+        for name, label in _RULE_LIST_LABELS.items():
+            try:
+                self._rules[name] = rules_from_data(cfg.get_json(name))
+            except ValueError as exc:
+                self._rules[name] = []
+                self._unreadable[name] = (
+                    f"The saved {label.lower()} rules could not be read ({exc}).  "
+                    "Add your rules again."
+                )
+        self._show_rule_error("")
+        self._refresh_rule_view()
 
         # ── Audio paths ───────────────────────────────────────────
         for config_key, path_edit in self._audio_labels.items():
@@ -960,96 +989,107 @@ class SettingsTab(QWidget):
         self._cfg.set("log_window_titles", checked)
         log.debug("Log window titles: %s", checked)
 
-    def _refresh_focus_rule_list(self) -> None:
-        self._focus_rule_list.clear()
-        for rule in self._focus_rules:
-            self._focus_rule_list.addItem(f"{_RULE_KIND_LABELS[rule.kind]}: {rule.pattern}")
+    def _refresh_rule_view(self) -> None:
+        """Show both lists, focus rules first, each row marked with its list."""
+        self._rule_view.clear()
+        self._rule_rows: list[tuple[str, Rule]] = []
+        for name, list_label in _RULE_LIST_LABELS.items():
+            for rule in self._rules[name]:
+                self._rule_view.addItem(
+                    f"{list_label} · {_RULE_KIND_LABELS[rule.kind]}: {rule.pattern}"
+                )
+                self._rule_rows.append((name, rule))
 
-    def _show_focus_rule_error(self, message: str) -> None:
-        self._focus_rule_error.setText(message)
-        self._focus_rule_error.setVisible(bool(message))
+    def _show_rule_error(self, message: str) -> None:
+        """Show *message* (may be empty) above any unreadable list's."""
+        text = "\n".join(m for m in (message, *self._unreadable.values()) if m)
+        self._rule_error.setText(text)
+        self._rule_error.setVisible(bool(text))
 
-    def _save_focus_rules(self) -> None:
-        self._cfg.set_json("focus_rules", rules_to_data(self._focus_rules))
-        self._refresh_focus_rule_list()
+    def _save_rules(self, name: str) -> None:
+        """Save list *name*; an unreadable saved form is now replaced."""
+        self._cfg.set_json(name, rules_to_data(self._rules[name]))
+        self._unreadable.pop(name, None)
+        self._refresh_rule_view()
 
-    def _add_focus_rule(self, rule: FocusRule) -> None:
-        """Save *rule* after the existing ones (once)."""
-        self._show_focus_rule_error("")
-        if rule in self._focus_rules:
+    def _add_rule(self, rule: Rule) -> None:
+        """Save *rule* after the existing ones on the chosen list (once)."""
+        name = self._rule_list_combo.currentData()
+        if rule not in self._rules[name]:
+            self._rules[name].append(rule)
+            self._save_rules(name)
+            # The pattern may be part of a title, which stays out of the log.
+            log.debug("Rules: %s %d (added a %s rule).", name, len(self._rules[name]), rule.kind)
+        self._show_rule_error("")
+
+    def _on_add_rule(self) -> None:
+        text = self._rule_pattern_edit.text().strip()
+        if not text:
             return
-        self._focus_rules.append(rule)
-        self._save_focus_rules()
-        # The pattern may be a title, which stays out of the log.
-        log.debug("Focus rules: %d (added a %s rule).", len(self._focus_rules), rule.kind)
+        if self._rule_kind_combo.currentData() == "site":
+            rule = site_rule(text)
+        else:
+            rule = Rule("app", text)
+        self._add_rule(rule)
+        self._rule_pattern_edit.clear()
 
-    def _on_add_focus_rule(self) -> None:
-        pattern = self._focus_pattern_edit.text().strip()
-        if not pattern:
-            return
-        try:
-            rule = FocusRule(self._focus_kind_combo.currentData(), pattern)
-        except ValueError as exc:
-            self._show_focus_rule_error(str(exc))
-            return
-        self._add_focus_rule(rule)
-        self._focus_pattern_edit.clear()
-
-    def _on_remove_focus_rule(self) -> None:
-        row = self._focus_rule_list.currentRow()
+    def _on_remove_rule(self) -> None:
+        row = self._rule_view.currentRow()
         if row < 0:
             return
-        del self._focus_rules[row]
-        self._save_focus_rules()
-        log.debug("Focus rules: %d (removed one).", len(self._focus_rules))
+        name, rule = self._rule_rows[row]
+        self._rules[name].remove(rule)
+        self._save_rules(name)
+        log.debug("Rules: %s %d (removed one).", name, len(self._rules[name]))
 
     def _on_capture_clicked(self) -> None:
-        self._focus_capture_btn.setEnabled(False)
-        self._focus_capture_btn.setText("Switch to your work window…")
+        self._capture_btn.setEnabled(False)
+        self._capture_btn.setText("Switch to the window…")
         QTimer.singleShot(int(_CAPTURE_DELAY_S * 1000), self._capture_window)
 
     def _capture_window(self) -> None:
         """Read the window in front and offer to save it as a rule."""
-        self._focus_capture_btn.setText(_capture_label())
-        self._focus_capture_btn.setEnabled(True)
+        self._capture_btn.setText(_capture_label())
+        self._capture_btn.setEnabled(True)
         info = self._foreground.current()
         if info is None or not info.app:
-            self._show_focus_rule_error("No window was in front to capture.")
+            self._show_rule_error("No window was in front to capture.")
             return
         if info.app.lower() == OWN_APP:
-            self._show_focus_rule_error(
-                "Acuity was still in front.  Click again, then switch to your work window."
+            self._show_rule_error(
+                "Acuity was still in front.  Click again, then switch to the window."
             )
             return
         kind = self._ask_rule_kind(info)
         if kind == "app":
-            self._add_focus_rule(FocusRule("app", info.app))
-        elif kind == "title":
-            # Title rules are regexes; save this title literally.  Spaces
-            # need no escape (rules are not compiled verbose), and an
-            # escaped space would only confuse the user reading the list.
-            self._add_focus_rule(FocusRule("title", re.escape(info.title).replace("\\ ", " ")))
+            self._add_rule(Rule("app", info.app))
+        elif kind == "site":
+            self._add_rule(site_rule(site_name(info.title)))
 
     def _ask_rule_kind(self, info: ForegroundInfo) -> str | None:
-        """Ask whether to save *info* as an app or a title rule.
+        """Ask whether to save *info* by its app or, in a browser, its site.
 
-        Returns ``"app"``, ``"title"`` or None (cancelled).  The title
-        choice is offered only when the window has one.
+        Returns ``"app"``, ``"site"`` or None (cancelled).  The website
+        choice is offered only for a browser window with a title, since
+        site rules match nothing else.
         """
+        list_label = self._rule_list_combo.currentText()
         box = QMessageBox(self)
-        box.setWindowTitle("Add focus window")
-        box.setText("Save this window as focus work?")
+        box.setWindowTitle(f"Add a {list_label.lower()} rule")
+        box.setText(f"Save this window as {list_label.lower()}?")
         app_btn = box.addButton(f"App: {info.app}", QMessageBox.ButtonRole.AcceptRole)
-        title_btn = None
-        if info.title:
-            title_btn = box.addButton(f"Title: {info.title}", QMessageBox.ButtonRole.AcceptRole)
+        site_btn = None
+        if is_browser(info.app) and info.title:
+            site_btn = box.addButton(
+                f"Website: {site_name(info.title)}", QMessageBox.ButtonRole.AcceptRole
+            )
         box.addButton(QMessageBox.StandardButton.Cancel)
         box.exec()
         clicked = box.clickedButton()
         if clicked is app_btn:
             return "app"
-        if title_btn is not None and clicked is title_btn:
-            return "title"
+        if site_btn is not None and clicked is site_btn:
+            return "site"
         return None
 
     # ── Slot: slider changed ───────────────────────────────────────

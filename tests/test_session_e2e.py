@@ -67,17 +67,19 @@ from __future__ import annotations
 import functools
 import logging
 import time
+from unittest.mock import MagicMock
 
 import numpy as np
 import pytest
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QDialog, QPushButton
+from PySide6.QtWidgets import QDialog, QLineEdit, QPushButton
 
 import acuity.core.alert_manager as alert_manager
 import acuity.core.cv_pipeline as cv_pipeline
 import acuity.core.session_manager as session_manager
 import acuity.db.database as database
 from acuity.core.calibration import CalibrationRunner
+from acuity.core.camera import CameraManager
 from acuity.core.face_mesh import FaceResult
 from acuity.core.focus_watcher import FocusWatcher
 from acuity.core.pose_tracker import PoseResult
@@ -86,6 +88,7 @@ from acuity.db import queries
 from acuity.system import camera, foreground
 from acuity.system.foreground import ForegroundInfo, ForegroundProvider
 from acuity.ui import main_window
+from acuity.ui.tabs.settings_tab import SettingsTab
 from acuity.ui.widgets import alert_tester
 from acuity.ui.widgets.alert_tester import AlertTester
 from acuity.utils.config import ConfigManager
@@ -96,6 +99,7 @@ from acuity.utils.constants import (
     EVENT_FATIGUE,
     SESSION_MODE_FLUID,
     WINDOW_DISTRACTION_THRESHOLD_DEFAULT_S,
+    WINDOW_RETURN_GRACE_S,
 )
 
 _WAIT_MS = 10_000
@@ -683,9 +687,11 @@ def desk(monkeypatch, stubs, clock):
     return provider, clock
 
 
-def _wander_off_until_logged(qtbot, provider, clock, logged: list[str], count: int) -> None:
-    """Bring the browser to the front past the threshold, until the count-th event."""
-    provider.window = _BROWSER
+def _wander_off_until_logged(
+    qtbot, provider, clock, logged: list[str], count: int, window: ForegroundInfo = _BROWSER
+) -> None:
+    """Bring *window* to the front past the threshold, until the count-th event."""
+    provider.window = window
     polls = provider.polls
     qtbot.waitUntil(lambda: provider.polls > polls, timeout=_WAIT_MS)  # episode starts
     clock.now += WINDOW_DISTRACTION_THRESHOLD_DEFAULT_S + 1.0
@@ -710,6 +716,89 @@ def test_a_stretch_off_focus_work_is_one_window_event(qtbot, desk, harness):
     events = queries.get_events_for_session(sm.session_id)
     assert [(e.event_type, e.reason) for e in events] == [(EVENT_DISTRACTION_WINDOW, "firefox.exe")]
     assert len(logged) == 1
+
+
+def _next_check(qtbot, provider) -> None:
+    """Wait until the watcher has looked at the window in front again."""
+    polls = provider.polls
+    qtbot.waitUntil(lambda: provider.polls > polls, timeout=_WAIT_MS)
+
+
+def _come_back_to_work(qtbot, provider, clock) -> None:
+    """Return to the editor long enough to end the episode."""
+    provider.window = _CODE
+    _next_check(qtbot, provider)
+    clock.now += WINDOW_RETURN_GRACE_S + 1.0
+    _next_check(qtbot, provider)
+
+
+_VIDEO = ForegroundInfo(app="chrome.exe", title="Funny cats - YouTube - Google Chrome")
+
+
+def test_a_known_distraction_and_an_unclassified_window_both_count(qtbot, desk, harness, caplog):
+    """Chrome is work except YouTube: a YouTube tab is a distraction
+    even though Chrome is a focus app, and a window no rule names still
+    counts against focus, as in v0.1.  Each is one event named by its
+    app.  The log tells the two apart ("unclassified") without naming
+    the site, which is part of a title."""
+    provider, clock = desk
+    sm, _, _, _, logged = harness
+    cfg = ConfigManager()
+    cfg.set_json(
+        "focus_rules",
+        [{"kind": "app", "pattern": "code.exe"}, {"kind": "app", "pattern": "chrome.exe"}],
+    )
+    cfg.set_json("distraction_rules", [{"kind": "site", "pattern": "YouTube"}])
+
+    with caplog.at_level(logging.DEBUG, logger="acuity.core.focus_watcher"):
+        sm.start_session()
+        qtbot.waitUntil(lambda: sm.state == SessionState.FOCUS, timeout=_WAIT_MS)
+        _wander_off_until_logged(qtbot, provider, clock, logged, 1, window=_VIDEO)
+        known = caplog.text
+        _come_back_to_work(qtbot, provider, clock)
+        caplog.clear()
+        _wander_off_until_logged(qtbot, provider, clock, logged, 2)
+        unclassified = caplog.text
+        sm.end_session()
+
+    events = queries.get_events_for_session(sm.session_id)
+    assert [(e.event_type, e.reason) for e in events] == [
+        (EVENT_DISTRACTION_WINDOW, "chrome.exe"),
+        (EVENT_DISTRACTION_WINDOW, "firefox.exe"),
+    ]
+    assert "Foreground state: unfocused." in known
+    assert "unclassified" not in known
+    assert "Foreground state: unfocused, unclassified." in unclassified
+    assert "YouTube" not in known + unclassified
+
+
+def test_a_rule_made_in_settings_mid_block_applies_at_the_next_check(
+    qtbot, monkeypatch, desk, harness
+):
+    """The user opens Settings during an episode and names the browser
+    as focus work: from the watcher's next check it counts as focus, so
+    no alert fires, and the block need not end for the rule to apply."""
+    provider, clock = desk
+    sm, _, _, _, logged = harness
+    monkeypatch.setattr(CameraManager, "list_devices", staticmethod(lambda: []))
+    settings = SettingsTab(MagicMock())
+    qtbot.addWidget(settings)
+
+    sm.start_session()
+    qtbot.waitUntil(lambda: sm.state == SessionState.FOCUS, timeout=_WAIT_MS)
+    provider.window = _BROWSER
+    _next_check(qtbot, provider)  # the episode starts
+
+    pattern = settings.findChild(QLineEdit, "settingsRulePatternEdit")
+    qtbot.keyClicks(pattern, "firefox.exe")  # an app rule on the focus list
+    qtbot.keyClick(pattern, Qt.Key.Key_Return)
+    _next_check(qtbot, provider)
+    clock.now += WINDOW_DISTRACTION_THRESHOLD_DEFAULT_S + 1.0
+    _next_check(qtbot, provider)
+    _next_check(qtbot, provider)
+
+    assert logged == []
+    assert (sm.state, sm.block_number) == (SessionState.FOCUS, 1)
 
 
 def _assert_not_polling(qtbot, provider) -> None:

@@ -2,8 +2,8 @@
 # ─────────────────────────────────────────────────────────────────
 # Responsibilities:
 #   • While running, ask the foreground provider which window is in
-#     front once a second, classify it against the focus rules and feed
-#     the verdict to a WindowDistractionEngine.
+#     front once a second, classify it against the focus and distraction
+#     rules and feed the foreground state to a WindowDistractionEngine.
 #   • Emit event_detected with an EventData when an episode fires, the
 #     same payload the pipeline emits, so storing, alerting and review
 #     work unchanged.
@@ -16,14 +16,21 @@
 #     Each start builds a fresh engine (no episode carries over a rest,
 #     an absence or a pause) and polls at once, so a window already in
 #     front when focus starts counts from that moment.
-#   • Settings are read from config at each start: the on/off switch,
-#     the rules, the threshold and title logging.  A change made in
-#     Settings applies from the next entry to FOCUS, which every pause,
-#     absence and rest goes through.
-#   • Off, or no rules: the verdict is UNKNOWN, which never fires, and
-#     the foreground window is not read.
-#     Saved rules that no longer parse count as no rules, with a
-#     warning in the log (the Settings tab shows it too).
+#   • The on/off switch and both rule lists are read from config on
+#     each poll, so a rule saved mid-block (in Settings, or anywhere
+#     else that saves one) applies at the next check.  They are parsed
+#     again only when a saved value changed.  The threshold and title
+#     logging are read at each start: a change applies from the next
+#     entry to FOCUS, which every pause, absence and rest goes through.
+#   • Off, or no focus rules: the verdict is UNKNOWN, which never
+#     fires, and the foreground window is not read.
+#     Saved focus rules that no longer parse count as no rules, and
+#     broken distraction rules as none (their windows then count as
+#     unclassified, still unfocused), each with one warning in the log
+#     per change (the Settings tab shows it too).
+#   • The log records each change of foreground state, and whether the
+#     window is unclassified, but never a browser's site name: that is
+#     part of a title.
 #   • A provider that is not available (macOS, Linux in v1) reports
 #     UNKNOWN rather than polling a stub that would read as "no window"
 #     (NEUTRAL); its reason is the adapter's to show.
@@ -43,7 +50,7 @@ from collections.abc import Callable
 from PySide6.QtCore import QObject, QTimer, Signal
 
 from acuity.core.cv_pipeline import EventData
-from acuity.core.focus_rules import FocusRule, classify, rules_from_data
+from acuity.core.focus_rules import Rule, Verdict, classify, rules_from_data
 from acuity.core.foreground_state import ForegroundState
 from acuity.core.window_engine import WindowDistractionEngine
 from acuity.system.foreground import ForegroundInfo, ForegroundProvider
@@ -90,12 +97,16 @@ class FocusWatcher(QObject):
         self._provider = provider
         self._clock = clock
         self._cfg = ConfigManager()
+        # Rules are read by _read_rules() on each poll; the saved values
+        # they came from, so a poll re-reads them only after a change.
+        self._focus_rules: list[Rule] = []
+        self._distraction_rules: list[Rule] = []
+        self._saved_rules: tuple[bool, str, str] | None = None
         # Read from config by start(); _poll never runs before it.
-        self._rules: list[FocusRule] = []
         self._log_titles = False
         self._logged_window: ForegroundInfo | None = None
+        self._logged_state: tuple[ForegroundState, bool] | None = None
         self._engine: WindowDistractionEngine | None = None
-        self._state: ForegroundState | None = None
 
         self._timer = QTimer(self)
         self._timer.setInterval(_POLL_INTERVAL_MS)
@@ -109,20 +120,12 @@ class FocusWatcher(QObject):
         if self._timer.isActive():
             return
         cfg = self._cfg
-        self._rules = []
-        if cfg.get_bool("focus_windows_enabled"):
-            try:
-                self._rules = rules_from_data(cfg.get_json("focus_rules"))
-            except ValueError as exc:
-                log.warning(
-                    "Saved focus rules are invalid (%s); window tracking has no rules.", exc
-                )
         self._log_titles = cfg.get_bool("log_window_titles")
         self._logged_window = None
+        self._logged_state = None
         self._engine = WindowDistractionEngine(
             threshold_s=cfg.get_float("window_distraction_threshold")
         )
-        self._state = None
         self._poll()
         self._timer.start()
 
@@ -130,19 +133,55 @@ class FocusWatcher(QObject):
         """Stop polling (no-op if not running)."""
         self._timer.stop()
 
+    def _read_rules(self) -> None:
+        """Take up the tracking switch and both rule lists as saved now.
+
+        Parsed again only when a saved value changed, so a broken list
+        is reported once per change, not once a second.
+        """
+        cfg = self._cfg
+        enabled = cfg.get_bool("focus_windows_enabled")
+        saved = (enabled, cfg.get_str("focus_rules"), cfg.get_str("distraction_rules"))
+        if saved == self._saved_rules:
+            return
+        self._saved_rules = saved
+        self._focus_rules = []
+        self._distraction_rules = []
+        if not enabled:
+            return
+        try:
+            self._focus_rules = rules_from_data(cfg.get_json("focus_rules"))
+        except ValueError as exc:
+            log.warning("Saved focus rules are invalid (%s); window tracking has no rules.", exc)
+        try:
+            self._distraction_rules = rules_from_data(cfg.get_json("distraction_rules"))
+        except ValueError as exc:
+            log.warning(
+                "Saved distraction rules are invalid (%s); the windows they named"
+                " count as unclassified.",
+                exc,
+            )
+
     def _poll(self) -> None:
         assert self._engine is not None, "FocusWatcher polled before start()"
+        self._read_rules()
         info = None
-        if self._provider.available and self._rules:
+        if self._provider.available and self._focus_rules:
             info = self._provider.current()
-            state = classify(info, self._rules, own_app=OWN_APP)
+            verdict = classify(info, self._focus_rules, self._distraction_rules, own_app=OWN_APP)
             app = info.app if info is not None else ""
         else:
-            state, app = ForegroundState.UNKNOWN, ""
+            verdict, app = Verdict(ForegroundState.UNKNOWN), ""
+        state = verdict.state
 
-        if state is not self._state:
-            self._state = state
-            log.debug("Foreground state: %s.", state.value)
+        # The site name is part of a title: it stays out of this line.
+        if (state, verdict.unclassified) != self._logged_state:
+            self._logged_state = (state, verdict.unclassified)
+            log.debug(
+                "Foreground state: %s%s.",
+                state.value,
+                ", unclassified" if verdict.unclassified else "",
+            )
 
         if self._log_titles and info is not None and info != self._logged_window:
             self._logged_window = info
